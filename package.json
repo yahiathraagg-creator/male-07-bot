@@ -1,0 +1,13 @@
+{
+  "name": "male-07-bot",
+  "version": "1.0.0",
+  "description": "Male_07 Messenger group bot with owner commands",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "ws3-fca": "latest"
+  }
+}
