@@ -1,21 +1,15 @@
 require("dotenv").config();
-const fs = require("fs");
-const path = require("path");
-const { Readable } = require("stream");
 const { login } = require("ws3-fca");
 
 const BOT_NAME = process.env.BOT_NAME || "Male_07";
 const OWNER_ID = String(process.env.OWNER_ID || "").trim();
-const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || "").trim();
-const WEDDING_IMAGE_URL = String(process.env.WEDDING_IMAGE_URL || "").trim();
 
 let botEnabled = true;
 const botAdmins = new Set();
 
 const OWNER_REACTIONS = [
   "❤️", "🔥", "😂", "👍", "😮", "👏", "💯", "✨",
-  "🤩", "😎", "🙌", "🥳", "⚡", "💥", "🌟", "💫",
-  "🫡", "🤝", "👌", "🫶", "🎉", "🎶", "🧠", "🦋"
+  "🤩", "😎", "🙌", "🥳", "⚡", "💥", "🌟", "💫"
 ];
 let reactionIndex = 0;
 
@@ -24,29 +18,22 @@ const savedJournals = new Map([
     "1",
     `𝑨𝒖𝒕𝒐⃝🔴⃝𝑹𝒆𝒑𝒍𝒚 ⃝🔴
 🔥 -𝐊- 🩸 -𝐑- 🔴 -𝐈- 🩸 -𝐋- 🔴 -𝐋- 🩸 -𝐈- 🔴 -𝐍- 🔥
-➥ 🔴𒆜
-⏤͟͟͞͞🔴 𝑮𝑰𝑵𝑮 𝑲𝑹𝑰𝑳𝑳𝑰𝑵↝🔥↜
-𒀱 𝑺𝑶𝑼𝑳┋𝑷𝑶𝑾𝑬𝑹〖🩸〗`
+⏤͟͟͞͞🔴 𝑮𝑰𝑵𝑮 𝑲𝑹𝑰𝑳𝑳𝑰𝑵↝🔥↜`
   ]
 ]);
 
 const groupSettings = new Map();
 const warLoops = new Map();
-const threadParticipants = new Map();
 
 function getSettings(threadID) {
   if (!groupSettings.has(threadID)) {
-    groupSettings.set(threadID, { protectedName: null });
+    groupSettings.set(threadID, {
+      protectedName: null,
+      protectedNicknames: new Map(),
+      welcomeEnabled: true
+    });
   }
   return groupSettings.get(threadID);
-}
-
-function recordThreadParticipant(threadID, userID) {
-  if (!threadID || !userID) return;
-  if (!threadParticipants.has(threadID)) {
-    threadParticipants.set(threadID, new Set());
-  }
-  threadParticipants.get(threadID).add(String(userID).trim());
 }
 
 function stopWarLoop(threadID) {
@@ -60,32 +47,26 @@ function stopWarLoop(threadID) {
   return false;
 }
 
-function startWarLoop(api, threadID, startDelaySeconds, intervalSeconds, phrase, journalNumber = null) {
+function startWarLoop(api, threadID, startDelay, interval, phrase, journalNumber = null) {
   stopWarLoop(threadID);
 
   const state = {
-    startDelaySeconds,
-    intervalSeconds,
+    startDelay,
+    interval,
     phrase,
     journalNumber,
     startTimeout: null,
     intervalTimer: null
   };
 
-  api.sendMessage("جاري بدأ الحرب", threadID, (startErr) => {
-    if (startErr) console.error("Failed to send war start notice:", startErr);
-  });
+  api.sendMessage("جاري بدأ الحرب", threadID);
 
   const sendOnce = () => {
     const active = warLoops.get(threadID);
     if (!active || active !== state) return;
 
     api.sendMessage(phrase, threadID, (err) => {
-      if (err) {
-        console.error("War loop send error:", err);
-      } else {
-        console.log(`War message sent to ${threadID}`);
-      }
+      if (err) console.error("War send error:", err);
     });
   };
 
@@ -94,8 +75,8 @@ function startWarLoop(api, threadID, startDelaySeconds, intervalSeconds, phrase,
     if (!active || active !== state) return;
 
     sendOnce();
-    state.intervalTimer = setInterval(sendOnce, intervalSeconds * 1000);
-  }, startDelaySeconds * 1000);
+    state.intervalTimer = setInterval(sendOnce, interval * 1000);
+  }, startDelay * 1000);
 
   warLoops.set(threadID, state);
 }
@@ -156,10 +137,26 @@ async function setGroupTitleSafely(api, threadID, title) {
     "setThreadTitle",
     "updateThreadTitle"
   ]);
-  if (!titleMethod) throw new Error("No title method found in ws3-fca api");
+  if (!titleMethod) throw new Error("Title method unavailable");
   await invokeApiMethod(titleMethod.fn, [
     [title, threadID],
     [threadID, title]
+  ]);
+}
+
+async function setNicknameSafely(api, threadID, userID, nickname) {
+  const nickMethod = findMethod(api, [
+    "changeNickname",
+    "setNickname",
+    "changeNickName",
+    "setNickName",
+    "updateNickname"
+  ]);
+  if (!nickMethod) throw new Error("Nickname method unavailable");
+  await invokeApiMethod(nickMethod.fn, [
+    [nickname, threadID, userID],
+    [threadID, userID, nickname],
+    [nickname, threadID]
   ]);
 }
 
@@ -168,11 +165,11 @@ function extractTargetUserID(event, fallbackID) {
     return String(event.messageReply.senderID).trim();
   }
   if (event.mentions && typeof event.mentions === "object") {
-    const mentionKeys = Object.keys(event.mentions);
-    if (mentionKeys.length > 0) return String(mentionKeys[0]).trim();
+    const keys = Object.keys(event.mentions);
+    if (keys.length > 0) return String(keys[0]).trim();
   }
-  const digitsMatch = String(fallbackID || "").match(/\d{5,}/);
-  return digitsMatch ? digitsMatch[0] : "";
+  const match = String(fallbackID || "").match(/\d{5,}/);
+  return match ? match[0] : "";
 }
 
 async function reactToMessage(api, messageID, threadID, emoji) {
@@ -187,130 +184,8 @@ async function reactToMessage(api, messageID, threadID, emoji) {
   ]).catch(() => {});
 }
 
-async function getRandomCoupleIDs(api, threadID, botUserID, fallbackID) {
-  const pool = new Set(threadParticipants.get(threadID) || []);
-
-  const threadInfoMethod = findMethod(api, ["getThreadInfo"]);
-  if (threadInfoMethod) {
-    try {
-      const info = await invokeApiMethod(threadInfoMethod.fn, [[threadID]]);
-      const ids = Array.isArray(info?.participantIDs) ? info.participantIDs : [];
-      for (const id of ids) {
-        if (id) pool.add(String(id).trim());
-      }
-    } catch (_) {}
-  }
-
-  pool.delete(String(botUserID || "").trim());
-
-  const candidates = Array.from(pool).filter(Boolean);
-  if (candidates.length >= 2) {
-    const firstIdx = Math.floor(Math.random() * candidates.length);
-    const firstID = candidates[firstIdx];
-    const remaining = candidates.filter((_, idx) => idx !== firstIdx);
-    const secondID = remaining[Math.floor(Math.random() * remaining.length)];
-    return [firstID, secondID];
-  }
-
-  const singleID = candidates[0] || String(fallbackID || botUserID || "");
-  return [singleID, singleID];
-}
-
-async function getUserProfileInfo(api, userID) {
-  const infoMethod = findMethod(api, ["getUserInfo"]);
-  let userName = `المستخدم (${userID})`;
-  let avatarUrl = `https://graph.facebook.com/${userID}/picture?width=720&height=720`;
-
-  if (infoMethod) {
-    try {
-      const info = await invokeApiMethod(infoMethod.fn, [[userID], [[userID]]]);
-      const entry = info && (info[userID] || info[String(userID)]);
-      if (entry) {
-        if (entry.name) userName = String(entry.name);
-        if (entry.thumbSrc) avatarUrl = String(entry.thumbSrc);
-      }
-    } catch (_) {}
-  }
-
-  return { userName, avatarUrl };
-}
-
-async function fetchImageStream(url, fileBaseName = "image") {
-  if (!url || typeof fetch !== "function") return null;
-  const res = await fetch(url);
-  if (!res.ok || !res.body) return null;
-
-  const contentType = res.headers.get("content-type") || "image/jpeg";
-  const ext = contentType.includes("png") ? "png" : "jpg";
-  const arrayBuffer = await res.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
-
-  const stream = Readable.from(buffer);
-  stream.path = `${fileBaseName}.${ext}`;
-  return stream;
-}
-
-function getWeddingAttachment() {
-  const localWeddingPath = path.join(__dirname, "wedding.jpg");
-  const localWeddingPngPath = path.join(__dirname, "wedding.png");
-
-  if (fs.existsSync(localWeddingPath)) {
-    const stream = fs.createReadStream(localWeddingPath);
-    stream.path = "wedding.jpg";
-    return Promise.resolve(stream);
-  }
-  if (fs.existsSync(localWeddingPngPath)) {
-    const stream = fs.createReadStream(localWeddingPngPath);
-    stream.path = "wedding.png";
-    return Promise.resolve(stream);
-  }
-  if (WEDDING_IMAGE_URL) {
-    return fetchImageStream(WEDDING_IMAGE_URL, "wedding").catch(() => null);
-  }
-  return Promise.resolve(null);
-}
-
-async function generateAIReply(promptText) {
-  const clean = promptText.trim();
-  if (!clean) {
-    return "أهلاً بك، اسألني عن أي شيء تحب تعرفه أو نتناقش فيه.";
-  }
-
-  if (GEMINI_API_KEY && typeof fetch === "function") {
-    try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [
-              {
-                text: "أجب بأسلوب طبيعي ومباشر وواضح بالعربية دون تكلف أو مقدمات طويلة."
-              }
-            ]
-          },
-          contents: [{ parts: [{ text: clean }] }]
-        })
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        const candidateText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (candidateText && candidateText.trim()) {
-          return candidateText.trim();
-        }
-      }
-    } catch (err) {
-      console.error("AI model request error:", err.message || err);
-    }
-  }
-
-  return `بخصوص "${clean}"، يمكنك توضيح سؤالك أكثر أو إضافة مفتاح GEMINI_API_KEY في إعدادات Railway لتفعيل إجابات النموذج المباشرة على كل الأسئلة.`;
-}
-
 if (!process.env.FB_COOKIES) {
-  console.error("Missing FB_COOKIES environment variable");
+  console.error("Missing FB_COOKIES");
   process.exit(1);
 }
 
@@ -318,7 +193,7 @@ let appState;
 try {
   appState = JSON.parse(process.env.FB_COOKIES);
 } catch (err) {
-  console.error("Invalid FB_COOKIES JSON:", err.message);
+  console.error("Invalid FB_COOKIES:", err.message);
   process.exit(1);
 }
 
@@ -337,7 +212,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     updatePresence: false
   });
 
-  console.log(`${BOT_NAME} is online. Owner ID: ${effectiveOwnerID}`);
+  console.log(`${BOT_NAME} is online.`);
 
   api.listenMqtt(async (listenErr, event) => {
     if (listenErr) {
@@ -350,6 +225,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     const settings = getSettings(threadID);
 
+    // 1. حماية اسم المجموعة
     if (
       event.type === "event" &&
       event.logMessageType === "log:thread-name" &&
@@ -357,17 +233,51 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     ) {
       const newName = event.logMessageData?.name || "";
       const authorID = String(event.author || "");
-
       if (authorID !== botUserID && newName !== settings.protectedName) {
         try {
           await setGroupTitleSafely(api, threadID, settings.protectedName);
-          api.sendMessage(
-            `🛡️ تم إرجاع اسم المجموعة تلقائياً إلى: ${settings.protectedName}`,
-            threadID
-          );
+          api.sendMessage(`🛡️ تم إرجاع اسم المجموعة إلى: ${settings.protectedName}`, threadID);
         } catch (e) {
-          console.error("Failed to restore group title:", e.message);
+          console.error("Title guard error:", e.message);
         }
+      }
+      return;
+    }
+
+    // 2. حماية الكنيات وتغييرها
+    if (
+      event.type === "event" &&
+      (event.logMessageType === "log:user-nickname" || event.logMessageType === "log:thread-nickname")
+    ) {
+      const targetID = String(
+        event.logMessageData?.participant_id || event.logMessageData?.user_id || ""
+      ).trim();
+      const newNick = String(event.logMessageData?.nickname || "");
+      const authorID = String(event.author || "");
+      const expectedNick = settings.protectedNicknames.get(targetID);
+
+      if (expectedNick && authorID !== botUserID && newNick !== expectedNick) {
+        try {
+          await setNicknameSafely(api, threadID, targetID, expectedNick);
+          api.sendMessage(`🏷️ تم إرجاع الكنية المحمية إلى: ${expectedNick}`, threadID);
+        } catch (e) {
+          console.error("Nickname guard error:", e.message);
+        }
+      }
+      return;
+    }
+
+    // 3. ترحيب تلقائي بالمنضمين للمجموعة
+    if (
+      event.type === "event" &&
+      event.logMessageType === "log:subscribe" &&
+      settings.welcomeEnabled &&
+      botEnabled
+    ) {
+      const addedUsers = event.logMessageData?.addedParticipants || [];
+      if (addedUsers.length > 0) {
+        const names = addedUsers.map((u) => u.fullName || "عضو جديد").join("، ");
+        api.sendMessage(`✨ أهلاً بك يا ${names} في المجموعة (${BOT_NAME})`, threadID);
       }
       return;
     }
@@ -376,23 +286,19 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     if (!event.body) return;
 
     const senderID = String(event.senderID || "").trim();
-    recordThreadParticipant(threadID, senderID);
-
     const isOwner = senderID === effectiveOwnerID;
     const isAdmin = botAdmins.has(senderID);
 
     if (isOwner && event.messageID) {
-      const chosenEmoji = OWNER_REACTIONS[reactionIndex % OWNER_REACTIONS.length];
+      const emoji = OWNER_REACTIONS[reactionIndex % OWNER_REACTIONS.length];
       reactionIndex += 1;
-      await reactToMessage(api, event.messageID, threadID, chosenEmoji);
+      await reactToMessage(api, event.messageID, threadID, emoji);
     }
 
     if (!isOwner && !isAdmin) return;
 
-    const rawBody = event.body;
-    let text = rawBody.trim();
-    if (text.startsWith("!")) text = text.slice(1).trim();
-
+    const rawBody = event.body.trim();
+    const text = rawBody.startsWith("!") ? rawBody.slice(1).trim() : rawBody;
     const firstLine = text.split(/\r?\n/)[0].trim();
     const parts = firstLine.split(/\s+/);
     const cmd = (parts[0] || "").toLowerCase();
@@ -400,236 +306,207 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     if (!botEnabled && !(isOwner && (cmd === "تشغيل" || cmd === "on"))) return;
 
-    // أمر زواج: يشتغل بمجرد كتابة "زواج" فقط ويختار حسابين عشوائيين
-    if (firstLine === "زواج") {
-      const [idOne, idTwo] = await getRandomCoupleIDs(api, threadID, botUserID, senderID);
-      const [userOne, userTwo] = await Promise.all([
-        getUserProfileInfo(api, idOne),
-        getUserProfileInfo(api, idTwo)
-      ]);
-
-      const [weddingStream, avatarOneStream, avatarTwoStream] = await Promise.all([
-        getWeddingAttachment(),
-        fetchImageStream(userOne.avatarUrl, "user_one").catch(() => null),
-        fetchImageStream(userTwo.avatarUrl, "user_two").catch(() => null)
-      ]);
-
-      const congratsText = `💍 مبروك زواج ${userOne.userName} و ${userTwo.userName}! 🎉`;
-      const attachments = [weddingStream, avatarOneStream, avatarTwoStream].filter(Boolean);
-
-      if (attachments.length > 0) {
-        api.sendMessage(
-          { body: congratsText, attachment: attachments },
-          threadID,
-          (sendErr) => {
-            if (sendErr) {
-              api.sendMessage(
-                `${congratsText}\n${userOne.avatarUrl}\n${userTwo.avatarUrl}`,
-                threadID,
-                event.messageID
-              );
-            }
-          }
-        );
-      } else {
-        api.sendMessage(
-          `${congratsText}\n${userOne.avatarUrl}\n${userTwo.avatarUrl}`,
-          threadID,
-          event.messageID
-        );
-      }
-      return;
-    }
-
-    // محادثة ذكية عند كتابة: مالي 07 [السؤال]
-    const malePrefixMatch = rawBody.trim().match(/^(?:مالي|male)\s*07(?:\s+([\s\S]*))?$/i);
-    if (malePrefixMatch) {
-      const promptText = (malePrefixMatch[1] || "").trim();
-      const replyText = await generateAIReply(promptText);
-      api.sendMessage(replyText, threadID, event.messageID);
-      return;
-    }
-
+    // أوامر القائمة
     if (cmd === "اوامر" || cmd === "أوامر") {
-      const protectedStatus = settings.protectedName
-        ? `مفعّلة (${settings.protectedName})`
-        : "متوقفة";
-      const activeWar = warLoops.get(threadID);
-      const warStatus = activeWar
-        ? `نشط (بداية ${activeWar.startDelaySeconds}ث - كل ${activeWar.intervalSeconds}ث${activeWar.journalNumber ? ` - جريدة #${activeWar.journalNumber}` : ""})`
-        : "متوقف";
-
       const helpMsg =
         `📜 قائمة أوامر (${BOT_NAME}):\n\n` +
-        `• اوامر : عرض هذه القائمة\n` +
-        `• مالي 07 [السؤال] : سؤال البوت والحصول على رد ذكي\n` +
-        `• زواج : اختيار حسابين عشوائيين وإرسال صورة الزواج وصورتيهما واسميهما مع "مبروك"\n` +
-        `• حفظ [الرقم] [الجريدة أو بالرد على رسالة] : حفظ جريدة برقم\n` +
-        `• الجرائد : عرض أرقام الجرائد المحفوظة\n` +
-        `• حذف جريدة [الرقم] : حذف جريدة محفوظة\n` +
-        `• حرب [بداية_ثواني] [تأخير_ثواني] [رقم_الجريدة أو نص] : بدء التكرار\n` +
-        `• ايقاف الحرب : إيقاف التكرار التلقائي\n` +
-        `• ادمن [رد/منشن/ID] : إضافة أدمن (للمالك)\n` +
-        `• سحب [رد/منشن/ID] : سحب الأدمن وقول "أيا روح امشي بعيد" (للمالك)\n` +
-        `• الادمن : عرض قائمة الأدمن المضافة\n` +
-        `• حماية الاسم [الاسم] : حماية اسم المجموعة\n` +
-        `• إلغاء حماية الاسم : إيقاف حماية اسم المجموعة\n` +
-        `• كنية [اللقب] : تغيير كنية الشخص بالرد أو كنيتك\n` +
-        `• سلام : إرسال رسالة سلام\n` +
-        `• حالة : عرض حالة البوت\n` +
-        `• إيقاف / تشغيل : إيقاف أو تشغيل البوت (للمالك)\n\n` +
-        `⚙️ الحماية: ${protectedStatus} | 🔁 الحرب: ${warStatus} | 📰 الجرائد: ${savedJournals.size}`;
+        `📜 اوامر\n` +
+        `🛡️ حماية الاسم [الاسم]\n` +
+        `🔓 إلغاء حماية الاسم\n` +
+        `🏷️ كنية [اللقب]\n` +
+        `🔒 حماية كنية [اللقب]\n` +
+        `🔓 إلغاء حماية كنية\n` +
+        `⚔️ حرب [البداية] [التأخير] [الجملة أو رقم جريدة]\n` +
+        `🛑 ايقاف الحرب\n` +
+        `💾 حفظ [الرقم] [النص]\n` +
+        `📰 الجرائد\n` +
+        `🌿 سلام\n` +
+        `📊 حالة\n` +
+        `👋 ترحيب [تشغيل/ايقاف]\n` +
+        `👑 ادمن\n` +
+        `🚫 سحب\n` +
+        `👥 الادمن\n` +
+        `⏸️ إيقاف / ▶️ تشغيل`;
 
       api.sendMessage(helpMsg, threadID, event.messageID);
       return;
     }
 
-    if (cmd === "حفظ") {
-      const journalNum = (parts[1] || "").trim();
-      if (!journalNum) {
+    // حماية اسم المجموعة
+    if (firstLine.startsWith("حماية الاسم")) {
+      const targetName = firstLine.replace(/^حماية الاسم\s*/i, "").trim();
+      if (!targetName) {
+        api.sendMessage("⚠️ اكتب الاسم بعد الأمر، مثال: حماية الاسم الأبطال", threadID, event.messageID);
+        return;
+      }
+      settings.protectedName = targetName;
+      try {
+        await setGroupTitleSafely(api, threadID, targetName);
+        api.sendMessage(`✅ تم تفعيل حماية اسم المجموعة وضبطه على: ${targetName}`, threadID, event.messageID);
+      } catch (e) {
+        api.sendMessage(`✅ تم حفظ حماية الاسم (${targetName})، تعذر تغييره الآن: ${e.message}`, threadID, event.messageID);
+      }
+      return;
+    }
+
+    if (firstLine === "إلغاء حماية الاسم" || firstLine === "الغاء حماية الاسم") {
+      settings.protectedName = null;
+      api.sendMessage("🔓 تم إلغاء حماية اسم المجموعة.", threadID, event.messageID);
+      return;
+    }
+
+    // تغيير الكنية
+    if (cmd === "كنية") {
+      if (!restText) {
+        api.sendMessage("⚠️ اكتب الكنية، مثال: كنية الصقر", threadID, event.messageID);
+        return;
+      }
+      const targetUserID =
+        event.type === "message_reply" && event.messageReply?.senderID
+          ? String(event.messageReply.senderID)
+          : senderID;
+
+      try {
+        await setNicknameSafely(api, threadID, targetUserID, restText);
+        api.sendMessage(`🏷️ تم تغيير الكنية إلى: ${restText}`, threadID, event.messageID);
+      } catch (e) {
+        api.sendMessage(`❌ تعذر تغيير الكنية: ${e.message}`, threadID, event.messageID);
+      }
+      return;
+    }
+
+    // حماية الكنية
+    if (firstLine.startsWith("حماية كنية")) {
+      const targetNick = firstLine.replace(/^حماية كنية\s*/i, "").trim();
+      if (!targetNick) {
+        api.sendMessage("⚠️ اكتب الكنية المطلوب حمايتها، مثال: حماية كنية الأسد", threadID, event.messageID);
+        return;
+      }
+      const targetUserID =
+        event.type === "message_reply" && event.messageReply?.senderID
+          ? String(event.messageReply.senderID)
+          : senderID;
+
+      settings.protectedNicknames.set(targetUserID, targetNick);
+      try {
+        await setNicknameSafely(api, threadID, targetUserID, targetNick);
+        api.sendMessage(`🔒 تم تفعيل حماية الكنية (${targetNick}) للمستخدم.`, threadID, event.messageID);
+      } catch (e) {
+        api.sendMessage(`🔒 تم حفظ حماية الكنية (${targetNick})، تعذر تطبيقها الآن: ${e.message}`, threadID, event.messageID);
+      }
+      return;
+    }
+
+    if (firstLine === "إلغاء حماية كنية" || firstLine === "الغاء حماية كنية") {
+      const targetUserID =
+        event.type === "message_reply" && event.messageReply?.senderID
+          ? String(event.messageReply.senderID)
+          : senderID;
+      settings.protectedNicknames.delete(targetUserID);
+      api.sendMessage("🔓 تم إلغاء حماية الكنية.", threadID, event.messageID);
+      return;
+    }
+
+    // الحرب: حرب [بداية_ثواني] [تأخير_ثواني] [الجملة أو رقم_الجريدة]
+    if (cmd === "حرب") {
+      const startDelay = Number(parts[1]);
+      const interval = Number(parts[2]);
+      const phraseArg = text.replace(/^\S+\s+\S+\s+\S+\s*/, "");
+
+      if (
+        Number.isNaN(startDelay) ||
+        startDelay < 0 ||
+        startDelay > 3600 ||
+        Number.isNaN(interval) ||
+        interval < 1 ||
+        interval > 3600 ||
+        !phraseArg.trim()
+      ) {
         api.sendMessage(
-          "⚠️ اكتب رقم الجريدة، مثال:\nحفظ 2 [نص الجريدة]\nأو بالرد على رسالة واكتب: حفظ 2",
+          "⚠️ الصيغة: حرب [البداية_ثواني] [التأخير_ثواني] [الجملة أو رقم الجريدة]\nمثال: حرب 2 4 هجوم مستمر",
           threadID,
           event.messageID
         );
         return;
       }
 
-      const inlineAfterNum = text.replace(/^\S+\s+\S+\s*/, "");
-      const repliedBody =
+      const trimmed = phraseArg.trim();
+      const isJournal = savedJournals.has(trimmed);
+      const finalPhrase = isJournal ? savedJournals.get(trimmed) : phraseArg;
+      startWarLoop(api, threadID, startDelay, interval, finalPhrase, isJournal ? trimmed : null);
+      return;
+    }
+
+    if (text === "ايقاف الحرب" || text === "إيقاف الحرب") {
+      const stopped = stopWarLoop(threadID);
+      api.sendMessage(stopped ? "🛑 تم إيقاف الحرب." : "ℹ️ لا توجد حرب نشطة حالياً.", threadID, event.messageID);
+      return;
+    }
+
+    // حفظ جريدة وعرضها
+    if (cmd === "حفظ") {
+      const num = (parts[1] || "").trim();
+      const inlineText = text.replace(/^\S+\s+\S+\s*/, "");
+      const repliedText =
         event.type === "message_reply" && event.messageReply?.body
           ? String(event.messageReply.body)
           : "";
+      const content = inlineText.trim() ? inlineText : repliedText;
 
-      const contentToSave = inlineAfterNum.trim().length > 0 ? inlineAfterNum : repliedBody;
-      if (!contentToSave || !contentToSave.trim()) {
-        api.sendMessage(
-          "⚠️ لم أجد نص الجريدة. اكتب النص بعد الرقم أو رد على رسالة الجريدة واكتب: حفظ " + journalNum,
-          threadID,
-          event.messageID
-        );
+      if (!num || !content.trim()) {
+        api.sendMessage("⚠️ مثال: حفظ 2 نص الجريدة (أو بالرد على رسالة مع: حفظ 2)", threadID, event.messageID);
         return;
       }
 
-      savedJournals.set(journalNum, contentToSave);
-      api.sendMessage(
-        `📰 تم حفظ الجريدة تحت الرقم (${journalNum}).\nلتشغيلها في الحرب اكتب:\nحرب [مدة_البداية] [التأخير] ${journalNum}`,
-        threadID,
-        event.messageID
-      );
+      savedJournals.set(num, content);
+      api.sendMessage(`💾 تم حفظ الجريدة رقم (${num}).`, threadID, event.messageID);
       return;
     }
 
     if (cmd === "الجرائد" || cmd === "جرائد") {
-      if (savedJournals.size === 0) {
-        api.sendMessage("📰 لا توجد جرائد محفوظة حالياً.", threadID, event.messageID);
-        return;
-      }
-
-      const entries = Array.from(savedJournals.entries()).map(([num, content]) => {
-        const preview = content.replace(/\s+/g, " ").trim().slice(0, 45);
-        return `• رقم (${num}): ${preview}${content.length > 45 ? "..." : ""}`;
-      });
-
-      api.sendMessage(`📰 الجرائد المحفوظة:\n\n${entries.join("\n")}`, threadID, event.messageID);
+      const list = Array.from(savedJournals.keys()).map((k) => `• جريدة #${k}`).join("\n");
+      api.sendMessage(list ? `📰 الجرائد المحفوظة:\n${list}` : "📰 لا توجد جرائد.", threadID, event.messageID);
       return;
     }
 
-    if (/^(?:حذف\s+جريدة|حذف_جريدة)\s+/i.test(firstLine)) {
-      const targetNum = firstLine.replace(/^(?:حذف\s+جريدة|حذف_جريدة)\s+/i, "").trim();
-      if (!targetNum || !savedJournals.has(targetNum)) {
-        api.sendMessage("⚠️ لم يتم العثور على جريدة بهذا الرقم.", threadID, event.messageID);
-        return;
-      }
-      savedJournals.delete(targetNum);
-      api.sendMessage(`🗑️ تم حذف الجريدة رقم (${targetNum}).`, threadID, event.messageID);
+    // سلام في مجموعة فيسبوك
+    if (cmd === "سلام") {
+      api.sendMessage(`🌿 وعليكم السلام ورحمة الله وبركاته، أهلاً بكم في المجموعة مع ${BOT_NAME}`, threadID, event.messageID);
       return;
     }
 
-    if (cmd === "حرب" || cmd === "تكرار") {
-      const startDelaySeconds = Number(parts[1]);
-      const intervalSeconds = Number(parts[2]);
-      const targetArg = text.replace(/^\S+\s+\S+\s+\S+\s*/, "");
+    // حالة البوت
+    if (cmd === "حالة" || cmd === "status") {
+      const activeWar = warLoops.get(threadID);
+      const statusMsg =
+        `📊 حالة البوت (${BOT_NAME}):\n` +
+        `• التشغيل: ${botEnabled ? "يعمل ✅" : "متوقف ⏸️"}\n` +
+        `• حماية الاسم: ${settings.protectedName ? `مفعلة (${settings.protectedName})` : "غير مفعلة"}\n` +
+        `• الكنيات المحمية: ${settings.protectedNicknames.size}\n` +
+        `• الترحيب التلقائي: ${settings.welcomeEnabled ? "مفعل" : "متوقف"}\n` +
+        `• الحرب: ${activeWar ? `نشطة (بداية ${activeWar.startDelay}ث / كل ${activeWar.interval}ث)` : "متوقفة"}\n` +
+        `• عدد الأدمن: ${botAdmins.size}`;
 
-      if (
-        isNaN(startDelaySeconds) ||
-        startDelaySeconds < 0 ||
-        startDelaySeconds > 3600 ||
-        isNaN(intervalSeconds) ||
-        intervalSeconds < 1 ||
-        intervalSeconds > 3600 ||
-        !targetArg.trim()
-      ) {
-        api.sendMessage(
-          "⚠️ الصيغة الصحيحة:\nحرب [مدة_البداية_ثواني] [تأخير_ثواني] [رقم_الجريدة أو الجملة]\nمثال:\nحرب 3 5 1",
-          threadID,
-          event.messageID
-        );
-        return;
-      }
-
-      const trimmedArg = targetArg.trim();
-      let phraseToSend = targetArg;
-      let journalNumber = null;
-
-      if (savedJournals.has(trimmedArg)) {
-        phraseToSend = savedJournals.get(trimmedArg);
-        journalNumber = trimmedArg;
-      }
-
-      startWarLoop(api, threadID, startDelaySeconds, intervalSeconds, phraseToSend, journalNumber);
+      api.sendMessage(statusMsg, threadID, event.messageID);
       return;
     }
 
-    if (
-      text === "ايقاف الحرب" ||
-      text === "إيقاف الحرب" ||
-      text === "ايقاف التكرار" ||
-      text === "إيقاف التكرار"
-    ) {
-      const stopped = stopWarLoop(threadID);
-      api.sendMessage(
-        stopped ? "🛑 تم إيقاف الحرب." : "ℹ️ لا توجد حرب نشطة حالياً هنا.",
-        threadID,
-        event.messageID
-      );
+    // تفعيل أو إيقاف الترحيب
+    if (cmd === "ترحيب") {
+      const mode = (parts[1] || "").toLowerCase();
+      if (mode === "ايقاف" || mode === "إيقاف" || mode === "off") {
+        settings.welcomeEnabled = false;
+        api.sendMessage("👋 تم إيقاف الترحيب التلقائي.", threadID, event.messageID);
+      } else {
+        settings.welcomeEnabled = true;
+        api.sendMessage("👋 تم تفعيل الترحيب التلقائي.", threadID, event.messageID);
+      }
       return;
     }
 
-    if (cmd === "ادمن" || cmd === "أدمن") {
-      if (!isOwner) return;
-
-      const targetID = extractTargetUserID(event, restText);
-      if (!targetID || targetID === effectiveOwnerID) {
-        api.sendMessage(
-          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لإعطائه أدمن، مثال:\nادمن 1000123456789",
-          threadID,
-          event.messageID
-        );
-        return;
-      }
-
-      botAdmins.add(targetID);
-      api.sendMessage(
-        `✅ تم إعطاء أدمن للحساب (${targetID}) وأصبح بإمكانه استخدام أوامر البوت.`,
-        threadID,
-        event.messageID
-      );
-      return;
-    }
-
-    if (cmd === "سحب") {
-      if (!isOwner) return;
-
-      const targetID = extractTargetUserID(event, restText);
-      if (!targetID) {
-        api.sendMessage(
-          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لسحب الأدمن، مثال:\nسحب 1000123456789",
-          threadID,
-          event.messageID
-        );
-        return;
-      }
-
-      botAdmins.delete(targetID);
-     
+    // إدارة الأدمن للمالك فقط
+    if (isOwner) {
+      if (cmd === "ادمن" || cmd === "أدمن") {
+        const targetID = extractTargetUserID(event, restText);
+        if (!targetID || targetID === effectiveOwnerID) {
+          api.sendMessage("⚠️ رد على رسالة الشخص أو اكتب الآيدي لإعطائه أدمن
