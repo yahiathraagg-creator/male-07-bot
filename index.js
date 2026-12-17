@@ -6,8 +6,8 @@ const OWNER_ID = String(process.env.OWNER_ID || "").trim();
 
 let botEnabled = true;
 
-// قائمة الأدمن (يضيفهم المالك فقط، ولا تمنحهم صلاحية إصدار أوامر للبوت)
-const tempAdmins = new Set();
+// قائمة الأدمن الذين يمكنهم استخدام أوامر البوت مثل المالك
+const botAdmins = new Set();
 
 // إيموجيات متنوعة للتفاعل مع رسائلك عندما تتحدث مع الآخرين
 const OWNER_REACTIONS = ["❤️", "🔥", "😂", "👍", "😮", "👏", "💯", "✨"];
@@ -22,8 +22,7 @@ const warLoops = new Map();
 function getSettings(threadID) {
   if (!groupSettings.has(threadID)) {
     groupSettings.set(threadID, {
-      protectedName: null,
-      delaySeconds: 0
+      protectedName: null
     });
   }
   return groupSettings.get(threadID);
@@ -54,10 +53,6 @@ function startWarLoop(api, threadID, intervalSeconds, phrase) {
   sendOnce();
   const timer = setInterval(sendOnce, ms);
   warLoops.set(threadID, { timer, intervalSeconds, phrase });
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function findMethod(api, candidates) {
@@ -135,6 +130,27 @@ async function reactToMessage(api, messageID, threadID, emoji) {
   ]).catch(() => {});
 }
 
+// ردود محادثة ذكية ومهذبة على رسائل المالك
+function generateSmartReply(messageText) {
+  const clean = messageText.trim();
+  const lower = clean.toLowerCase();
+
+  if (lower.includes("سلام") || lower.includes("مرحبا") || lower.includes("اهلا") || lower.includes("أهلا")) {
+    return "وعليكم السلام ورحمة الله وبركاته! كيف يمكنني مساعدتك اليوم؟";
+  }
+  if (lower.includes("كيف حالك") || lower.includes("شخبارك") || lower.includes("واش راك")) {
+    return "أنا بخير وجاهز للمساعدة! ماذا تريد أن نفعل الآن؟";
+  }
+  if (lower.includes("شكرا") || lower.includes("شكراً") || lower.includes("يعطيك الصحة")) {
+    return "العفو! يسعدني مساعدتك دائماً.";
+  }
+  if (clean.endsWith("?") || clean.endsWith("؟")) {
+    return `سؤال جميل حول "${clean}". إذا أردت، يمكننا مناقشة الفكرة أو تنفيذ أمر مباشر من القائمة.`;
+  }
+
+  return `فهمت قصدك: "${clean}". أخبرني إن أردت تطبيق أمر معين أو متابعة الحديث.`;
+}
+
 if (!process.env.FB_COOKIES) {
   console.error("Missing FB_COOKIES environment variable");
   process.exit(1);
@@ -187,9 +203,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
       if (authorID !== botUserID && newName !== settings.protectedName) {
         try {
-          if (settings.delaySeconds > 0) {
-            await sleep(settings.delaySeconds * 1000);
-          }
           const titleMethod = findMethod(api, [
             "setTitle",
             "changeThreadTitle",
@@ -220,16 +233,17 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     const senderID = String(event.senderID || "").trim();
     const isOwner = senderID === effectiveOwnerID;
+    const isAdmin = botAdmins.has(senderID);
 
-    // تفاعل البوت بإيموجيات مختلفة على رسائلك عندما تتحدث مع أشخاص
+    // تفاعل البوت بإيموجيات مختلفة على رسائلك عندما تتحدث مع الآخرين
     if (isOwner && event.messageID) {
       const chosenEmoji = OWNER_REACTIONS[reactionIndex % OWNER_REACTIONS.length];
       reactionIndex += 1;
       await reactToMessage(api, event.messageID, threadID, chosenEmoji);
     }
 
-    // البوت يرد وينفذ الأوامر لك أنت فقط (المالك) ولا يرد لأي شخص آخر حتى لو كان أدمن
-    if (!isOwner) {
+    // البوت لا يرد ولا ينفذ أوامر لغير المالك والأدمن المضافين
+    if (!isOwner && !isAdmin) {
       return;
     }
 
@@ -243,9 +257,9 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     const cmd = (parts[0] || "").toLowerCase();
     const restText = text.slice(parts[0].length).trim();
 
-    if (!botEnabled && cmd !== "تشغيل" && cmd !== "on") return;
+    if (!botEnabled && !(isOwner && (cmd === "تشغيل" || cmd === "on"))) return;
 
-    // أمر عرض الأوامر (للمالك فقط)
+    // أمر عرض الأوامر
     if (cmd === "اوامر" || cmd === "أوامر") {
       const protectedStatus = settings.protectedName
         ? `مفعّلة (${settings.protectedName})`
@@ -256,23 +270,79 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         : "متوقف";
 
       const helpMsg =
-        `📜 قائمة أوامر المالك (${BOT_NAME}):\n\n` +
+        `📜 قائمة أوامر (${BOT_NAME}):\n\n` +
         `• اوامر : عرض هذه القائمة\n` +
         `• حرب [ثواني] [الجملة] : إرسال جملة كل مدة محددة بالثواني\n` +
         `• ايقاف الحرب : إيقاف التكرار التلقائي\n` +
-        `• ادمن [رد/منشن/ID] : إضافة أدمن\n` +
-        `• سحب [رد/منشن/ID] : سحب الأدمن وقول "أيا روح امشي"\n` +
+        `• ادمن [رد/منشن/ID] : إضافة أدمن (للمالك)\n` +
+        `• سحب [رد/منشن/ID] : سحب الأدمن وقول "أيا روح امشي بعيد" (للمالك)\n` +
         `• الادمن : عرض قائمة الأدمن المضافة\n` +
         `• حماية الاسم [الاسم] : حماية اسم المجموعة\n` +
         `• إلغاء حماية الاسم : إيقاف حماية اسم المجموعة\n` +
         `• كنية [اللقب] : تغيير كنية الشخص بالرد أو كنيتك\n` +
-        `• تأخير [ثواني] : تحديد مدة التأخير (الحالي: ${settings.delaySeconds}ث)\n` +
-        `• سلام : إرسال رسالة سلام بعد التأخير\n` +
+        `• سلام : إرسال رسالة سلام\n` +
         `• حالة : عرض حالة البوت\n` +
-        `• إيقاف / تشغيل : إيقاف أو تشغيل البوت\n\n` +
+        `• إيقاف / تشغيل : إيقاف أو تشغيل البوت (للمالك)\n\n` +
         `⚙️ الحماية: ${protectedStatus} | 🔁 الحرب: ${warStatus}`;
 
       api.sendMessage(helpMsg, threadID, event.messageID);
+      return;
+    }
+
+    // أمر إعطاء أدمن (للمالك فقط، ويمنح الشخص صلاحية استخدام أوامر البوت)
+    if (cmd === "ادمن" || cmd === "أدمن") {
+      if (!isOwner) return;
+
+      const targetID = extractTargetUserID(event, restText);
+      if (!targetID || targetID === effectiveOwnerID) {
+        api.sendMessage(
+          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لإعطائه أدمن، مثال:\nادمن 1000123456789",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      botAdmins.add(targetID);
+      api.sendMessage(
+        `✅ تم إعطاء أدمن للحساب (${targetID}) وأصبح بإمكانه استخدام أوامر البوت.`,
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // أمر سحب صلاحية الأدمن والرد بـ "أيا روح امشي بعيد" (للمالك فقط)
+    if (cmd === "سحب") {
+      if (!isOwner) return;
+
+      const targetID = extractTargetUserID(event, restText);
+      if (!targetID) {
+        api.sendMessage(
+          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لسحب الأدمن، مثال:\nسحب 1000123456789",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      botAdmins.delete(targetID);
+      const replyTargetMsgID =
+        event.type === "message_reply" && event.messageReply?.messageID
+          ? event.messageReply.messageID
+          : event.messageID;
+
+      api.sendMessage("أيا روح امشي بعيد", threadID, replyTargetMsgID);
+      return;
+    }
+
+    // عرض قائمة الأدمن المضافة حالياً
+    if (cmd === "الادمن" || cmd === "الأدمن") {
+      const listText =
+        botAdmins.size > 0
+          ? Array.from(botAdmins).map((id, i) => `${i + 1}. ${id}`).join("\n")
+          : "لا يوجد أي شخص مضاف حالياً.";
+      api.sendMessage(`👥 قائمة الأدمن:\n${listText}`, threadID, event.messageID);
       return;
     }
 
@@ -312,59 +382,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         threadID,
         event.messageID
       );
-      return;
-    }
-
-    // أمر إعطاء أدمن (للمالك فقط، ولا يمنح صلاحية أوامر للبوت)
-    if (cmd === "ادمن" || cmd === "أدمن") {
-      const targetID = extractTargetUserID(event, restText);
-      if (!targetID || targetID === effectiveOwnerID) {
-        api.sendMessage(
-          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لإعطائه أدمن، مثال:\nادمن 1000123456789",
-          threadID,
-          event.messageID
-        );
-        return;
-      }
-
-      tempAdmins.add(targetID);
-      api.sendMessage(
-        `✅ تم إعطاء أدمن للحساب (${targetID}).\nملاحظة: البوت لا يرد ولا ينفذ أوامر لغيرك أنت المالك.`,
-        threadID,
-        event.messageID
-      );
-      return;
-    }
-
-    // أمر سحب صلاحية الأدمن والرد عليه بـ "أيا روح امشي"
-    if (cmd === "سحب") {
-      const targetID = extractTargetUserID(event, restText);
-      if (!targetID) {
-        api.sendMessage(
-          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لسحب الأدمن، مثال:\nسحب 1000123456789",
-          threadID,
-          event.messageID
-        );
-        return;
-      }
-
-      tempAdmins.delete(targetID);
-      const replyTargetMsgID =
-        event.type === "message_reply" && event.messageReply?.messageID
-          ? event.messageReply.messageID
-          : event.messageID;
-
-      api.sendMessage("أيا روح امشي", threadID, replyTargetMsgID);
-      return;
-    }
-
-    // عرض قائمة الأدمن المضافة حالياً
-    if (cmd === "الادمن" || cmd === "الأدمن") {
-      const listText =
-        tempAdmins.size > 0
-          ? Array.from(tempAdmins).map((id, i) => `${i + 1}. ${id}`).join("\n")
-          : "لا يوجد أي شخص مضاف حالياً.";
-      api.sendMessage(`👥 قائمة الأدمن:\n${listText}`, threadID, event.messageID);
       return;
     }
 
@@ -435,9 +452,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
           : senderID;
 
       try {
-        if (settings.delaySeconds > 0) {
-          await sleep(settings.delaySeconds * 1000);
-        }
         const nickMethod = findMethod(api, [
           "changeNickname",
           "setNickname",
@@ -469,32 +483,8 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
-    // أمر تحديد مدة التأخير بالثواني
-    if (cmd === "تأخير" || cmd === "تاخير") {
-      const seconds = Number(parts[1]);
-      if (isNaN(seconds) || seconds < 0 || seconds > 60) {
-        api.sendMessage(
-          "⚠️ اكتب عدداً صحيحاً للثواني بين 0 و 60، مثال:\nتأخير 3",
-          threadID,
-          event.messageID
-        );
-        return;
-      }
-
-      settings.delaySeconds = seconds;
-      api.sendMessage(
-        `⏱️ تم ضبط مدة التأخير على ${seconds} ثانية.`,
-        threadID,
-        event.messageID
-      );
-      return;
-    }
-
     // أمر السلام
     if (cmd === "سلام") {
-      if (settings.delaySeconds > 0) {
-        await sleep(settings.delaySeconds * 1000);
-      }
       api.sendMessage(
         `وعليكم السلام ورحمة الله وبركاته 🌿 أهلاً بك في ${BOT_NAME}`,
         threadID,
@@ -507,28 +497,37 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     if (cmd === "حالة" || cmd === "status") {
       const activeWar = warLoops.get(threadID);
       api.sendMessage(
-        `${BOT_NAME} Status:\n• State: ${botEnabled ? "Online" : "Paused"}\n• Delay: ${settings.delaySeconds}s\n• War: ${activeWar ? `${activeWar.intervalSeconds}s` : "Off"}\n• Protected Name: ${settings.protectedName || "None"}\n• Admins: ${tempAdmins.size}`,
+        `${BOT_NAME} Status:\n• State: ${botEnabled ? "Online" : "Paused"}\n• War: ${activeWar ? `${activeWar.intervalSeconds}s` : "Off"}\n• Protected Name: ${settings.protectedName || "None"}\n• Admins: ${botAdmins.size}`,
         threadID,
         event.messageID
       );
       return;
     }
 
-    // إيقاف وتشغيل البوت
-    if (cmd === "إيقاف" || cmd === "ايقاف" || cmd === "off") {
-      botEnabled = false;
-      api.sendMessage(`${BOT_NAME}: تم إيقاف البوت مؤقتاً.`, threadID, event.messageID);
-      return;
-    }
-    if (cmd === "تشغيل" || cmd === "on") {
-      botEnabled = true;
-      api.sendMessage(`${BOT_NAME}: تم تشغيل البوت.`, threadID, event.messageID);
-      return;
+    // إيقاف وتشغيل البوت (للمالك فقط)
+    if (isOwner) {
+      if (cmd === "إيقاف" || cmd === "ايقاف" || cmd === "off") {
+        botEnabled = false;
+        api.sendMessage(`${BOT_NAME}: تم إيقاف البوت مؤقتاً.`, threadID, event.messageID);
+        return;
+      }
+      if (cmd === "تشغيل" || cmd === "on") {
+        botEnabled = true;
+        api.sendMessage(`${BOT_NAME}: تم تشغيل البوت.`, threadID, event.messageID);
+        return;
+      }
     }
 
     // توافق مع ping القديم
     if (cmd === "ping") {
       api.sendMessage(`${BOT_NAME}: Pong!`, threadID, event.messageID);
+      return;
+    }
+
+    // رد محادثة ذكي للمالك عند كتابة أي جملة غير مرتبطة بأمر محدد
+    if (isOwner && rawBody.length > 0) {
+      const replyText = generateSmartReply(rawBody);
+      api.sendMessage(replyText, threadID, event.messageID);
     }
   });
 });
