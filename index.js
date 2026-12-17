@@ -9,8 +9,13 @@ let botEnabled = true;
 // قائمة الأدمن الذين يمكنهم استخدام أوامر البوت مثل المالك
 const botAdmins = new Set();
 
-// إيموجيات متنوعة للتفاعل مع رسائلك عندما تتحدث مع الآخرين
-const OWNER_REACTIONS = ["❤️", "🔥", "😂", "👍", "😮", "👏", "💯", "✨"];
+// مجموعة كبيرة ومتنوعة من الإيموجيات للتفاعل مع جميع رسائلك
+const OWNER_REACTIONS = [
+  "❤️", "🔥", "😂", "👍", "😮", "👏", "💯", "✨",
+  "🤩", "😎", "🙌", "🥳", "⚡", "💥", "🌟", "💫",
+  "🫡", "🤝", "👌", "🫶", "🎉", "🎶", "🧠", "🦋",
+  "💎", "👑", "🍀", "🌈", "☀️", "🌙", "🤍", "💙"
+];
 let reactionIndex = 0;
 
 // إعدادات لكل مجموعة أو دردشة (threadID)
@@ -31,16 +36,28 @@ function getSettings(threadID) {
 function stopWarLoop(threadID) {
   const existing = warLoops.get(threadID);
   if (existing) {
-    clearInterval(existing.timer);
+    if (existing.startTimeout) {
+      clearTimeout(existing.startTimeout);
+    }
+    if (existing.intervalTimer) {
+      clearInterval(existing.intervalTimer);
+    }
     warLoops.delete(threadID);
     return true;
   }
   return false;
 }
 
-function startWarLoop(api, threadID, intervalSeconds, phrase) {
+function startWarLoop(api, threadID, startDelaySeconds, intervalSeconds, phrase) {
   stopWarLoop(threadID);
-  const ms = intervalSeconds * 1000;
+
+  const state = {
+    startDelaySeconds,
+    intervalSeconds,
+    phrase,
+    startTimeout: null,
+    intervalTimer: null
+  };
 
   const sendOnce = () => {
     api.sendMessage(phrase, threadID, (err) => {
@@ -50,9 +67,12 @@ function startWarLoop(api, threadID, intervalSeconds, phrase) {
     });
   };
 
-  sendOnce();
-  const timer = setInterval(sendOnce, ms);
-  warLoops.set(threadID, { timer, intervalSeconds, phrase });
+  state.startTimeout = setTimeout(() => {
+    sendOnce();
+    state.intervalTimer = setInterval(sendOnce, intervalSeconds * 1000);
+  }, startDelaySeconds * 1000);
+
+  warLoops.set(threadID, state);
 }
 
 function findMethod(api, candidates) {
@@ -130,25 +150,98 @@ async function reactToMessage(api, messageID, threadID, emoji) {
   ]).catch(() => {});
 }
 
-// ردود محادثة ذكية ومهذبة على رسائل المالك
-function generateSmartReply(messageText) {
-  const clean = messageText.trim();
+function pickRandom(items) {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function generateHumanLikeReply(messageText) {
+  const clean = messageText.trim().replace(/\s+/g, " ");
   const lower = clean.toLowerCase();
 
-  if (lower.includes("سلام") || lower.includes("مرحبا") || lower.includes("اهلا") || lower.includes("أهلا")) {
-    return "وعليكم السلام ورحمة الله وبركاته! كيف يمكنني مساعدتك اليوم؟";
-  }
-  if (lower.includes("كيف حالك") || lower.includes("شخبارك") || lower.includes("واش راك")) {
-    return "أنا بخير وجاهز للمساعدة! ماذا تريد أن نفعل الآن؟";
-  }
-  if (lower.includes("شكرا") || lower.includes("شكراً") || lower.includes("يعطيك الصحة")) {
-    return "العفو! يسعدني مساعدتك دائماً.";
-  }
-  if (clean.endsWith("?") || clean.endsWith("؟")) {
-    return `سؤال جميل حول "${clean}". إذا أردت، يمكننا مناقشة الفكرة أو تنفيذ أمر مباشر من القائمة.`;
+  if (!clean) {
+    return pickRandom([
+      "نعم؟ قول لي وش في بالك أو وش تحب نحكي فيه.",
+      "أنا هنا معك، اكتب جملتك وخلينا نكمل الحديث.",
+      "سمعتك، وش الموضوع اللي حاب نبدأ فيه؟"
+    ]);
   }
 
-  return `فهمت قصدك: "${clean}". أخبرني إن أردت تطبيق أمر معين أو متابعة الحديث.`;
+  if (
+    /^(سلام|السلام|مرحبا|اهلا|أهلا|هلا|صباح|مساء|bonjour|salut|hi|hello)\b/i.test(clean)
+  ) {
+    return pickRandom([
+      "أهلاً بك! كيف يومك وأجواؤك اليوم؟",
+      "يا هلا، منوّر. وش أخبارك وكيف ماشية الأمور معك؟",
+      "أهلاً وسهلاً، أنا جاهز للحديث. وش تحب نحكي فيه؟"
+    ]);
+  }
+
+  if (
+    lower.includes("كيف حالك") ||
+    lower.includes("كيفاش راك") ||
+    lower.includes("واش راك") ||
+    lower.includes("شخبارك") ||
+    lower.includes("عامل ايه") ||
+    lower.includes("كيفك")
+  ) {
+    return pickRandom([
+      "بخير الحمد لله، مصحصح وجاهز معك. أنت وش أخبارك وكيف يومك؟",
+      "تمام التمام، موجود ومستعد. احكِ لي وش الجديد عندك؟",
+      "أموري ممتازة، تسأل عنك العافية. وش اللي شاغلك اليوم؟"
+    ]);
+  }
+
+  if (
+    lower.includes("شكرا") ||
+    lower.includes("شكراً") ||
+    lower.includes("يعطيك الصحة") ||
+    lower.includes("merci")
+  ) {
+    return pickRandom([
+      "العفو، في أي وقت تحتاجني أنا موجود.",
+      "ما سوينا إلا الواجب، كمل كلامك ولا يهمك.",
+      "الله يعافيك، تحب نكمل في نفس الموضوع ولا نغيره؟"
+    ]);
+  }
+
+  if (
+    lower.includes("رأي") ||
+    lower.includes("رايك") ||
+    lower.includes("وش تظن") ||
+    lower.includes("ما رأيك")
+  ) {
+    return pickRandom([
+      `بصراحة الفكرة في "${clean}" فيها جانب منطقي، بس الأهم كيف تشوف تطبيقها على أرض الواقع؟`,
+      `أشوف أن "${clean}" موضوع يستحق النقاش، وش أكثر نقطة عاجبتك فيه؟`,
+      `من وجهة نظري "${clean}" فكرة قابلة للتطوير، تحب نرتبها خطوة بخطوة؟`
+    ]);
+  }
+
+  if (
+    clean.endsWith("?") ||
+    clean.endsWith("؟") ||
+    /^(ليش|لماذا|كيف|وش|شو|متى|وين|هل|why|how|what)\b/i.test(clean)
+  ) {
+    return pickRandom([
+      `سؤال في محله؛ بخصوص "${clean}"، وش النتيجة أو الفكرة اللي تميل لها أكثر؟`,
+      `بخصوص "${clean}"، الموضوع يعتمد على التفاصيل، تحب نشرحه ببساطة ولا ندخل في التفاصيل؟`,
+      `فهمت سؤالك عن "${clean}"، قل لي وش هدفك بالضبط حتى نعطيك جواب أدق.`
+    ]);
+  }
+
+  if (lower.includes("تعبان") || lower.includes("زهقان") || lower.includes("ملل") || lower.includes("ضغط")) {
+    return pickRandom([
+      "الله يعينك، خذ نفس وريّح شوي. تحب نسولف في شيء خفيف يغير الجو؟",
+      "مفهوم، أحياناً الواحد يحتاج يهدي شوي. وش اللي مسبب لك هذا الإحساس؟",
+      "سلامتك من التعب، إذا حاب تفضفض أو نفتح موضوع ثاني أنا معك."
+    ]);
+  }
+
+  return pickRandom([
+    `فهمت عليك لما قلت "${clean}". كمل كلامك، وش يصير بعدها؟`,
+    `واضح قصدك في "${clean}"، تحب نكمل نقاش فيه ولا ناخذ زاوية ثانية؟`,
+    `سمعتك كويس بخصوص "${clean}"، وش رأيك نرتب الخطوة الجاية؟`
+  ]);
 }
 
 if (!process.env.FB_COOKIES) {
@@ -235,7 +328,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     const isOwner = senderID === effectiveOwnerID;
     const isAdmin = botAdmins.has(senderID);
 
-    // تفاعل البوت بإيموجيات مختلفة على رسائلك عندما تتحدث مع الآخرين
+    // تفاعل البوت بإيموجيات كثيرة ومتنوعة على جميع رسائلك
     if (isOwner && event.messageID) {
       const chosenEmoji = OWNER_REACTIONS[reactionIndex % OWNER_REACTIONS.length];
       reactionIndex += 1;
@@ -259,6 +352,15 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     if (!botEnabled && !(isOwner && (cmd === "تشغيل" || cmd === "on"))) return;
 
+    // محادثة طبيعية عند كتابة: مالي 07 [جملة] أو مالي07 [جملة]
+    const malePrefixMatch = rawBody.match(/^(?:مالي|male)\s*07(?:\s+([\s\S]*))?$/i);
+    if (malePrefixMatch) {
+      const promptText = (malePrefixMatch[1] || "").trim();
+      const replyText = generateHumanLikeReply(promptText);
+      api.sendMessage(replyText, threadID, event.messageID);
+      return;
+    }
+
     // أمر عرض الأوامر
     if (cmd === "اوامر" || cmd === "أوامر") {
       const protectedStatus = settings.protectedName
@@ -266,13 +368,14 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         : "متوقفة";
       const activeWar = warLoops.get(threadID);
       const warStatus = activeWar
-        ? `نشط (${activeWar.intervalSeconds}ث - "${activeWar.phrase}")`
+        ? `نشط (بداية ${activeWar.startDelaySeconds}ث - كل ${activeWar.intervalSeconds}ث - "${activeWar.phrase}")`
         : "متوقف";
 
       const helpMsg =
         `📜 قائمة أوامر (${BOT_NAME}):\n\n` +
         `• اوامر : عرض هذه القائمة\n` +
-        `• حرب [ثواني] [الجملة] : إرسال جملة كل مدة محددة بالثواني\n` +
+        `• مالي 07 [الجملة] : التحدث مع البوت كإنسان والحصول على رد\n` +
+        `• حرب [بداية_ثواني] [تأخير_ثواني] [الجملة] : بدء التكرار بعد مدة بداية وبفارق تأخير محدد\n` +
         `• ايقاف الحرب : إيقاف التكرار التلقائي\n` +
         `• ادمن [رد/منشن/ID] : إضافة أدمن (للمالك)\n` +
         `• سحب [رد/منشن/ID] : سحب الأدمن وقول "أيا روح امشي بعيد" (للمالك)\n` +
@@ -286,6 +389,54 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         `⚙️ الحماية: ${protectedStatus} | 🔁 الحرب: ${warStatus}`;
 
       api.sendMessage(helpMsg, threadID, event.messageID);
+      return;
+    }
+
+    // أمر الحرب: حرب [مدة_البداية] [مدة_التأخير] [الجملة]
+    if (cmd === "حرب" || cmd === "تكرار") {
+      const startDelaySeconds = Number(parts[1]);
+      const intervalSeconds = Number(parts[2]);
+      const phrase = text.replace(/^\S+\s+\S+\s+\S+\s*/, "").trim();
+
+      if (
+        isNaN(startDelaySeconds) ||
+        startDelaySeconds < 0 ||
+        startDelaySeconds > 3600 ||
+        isNaN(intervalSeconds) ||
+        intervalSeconds < 1 ||
+        intervalSeconds > 3600 ||
+        !phrase
+      ) {
+        api.sendMessage(
+          "⚠️ الصيغة الصحيحة:\nحرب [مدة_البداية_بالثواني] [مدة_التأخير_بالثواني] [الجملة]\nمثال:\nحرب 3 2 أهلاً بالجميع",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      startWarLoop(api, threadID, startDelaySeconds, intervalSeconds, phrase);
+      api.sendMessage(
+        `🔁 تم ضبط الحرب على الجملة "${phrase}": تبدأ بعد ${startDelaySeconds} ثانية، وتُرسل كل ${intervalSeconds} ثانية. اكتب (ايقاف الحرب) للإيقاف.`,
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // أمر إيقاف الحرب
+    if (
+      text === "ايقاف الحرب" ||
+      text === "إيقاف الحرب" ||
+      text === "ايقاف التكرار" ||
+      text === "إيقاف التكرار"
+    ) {
+      const stopped = stopWarLoop(threadID);
+      api.sendMessage(
+        stopped ? "🛑 تم إيقاف الحرب." : "ℹ️ لا توجد حرب نشطة حالياً هنا.",
+        threadID,
+        event.messageID
+      );
       return;
     }
 
@@ -343,45 +494,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
           ? Array.from(botAdmins).map((id, i) => `${i + 1}. ${id}`).join("\n")
           : "لا يوجد أي شخص مضاف حالياً.";
       api.sendMessage(`👥 قائمة الأدمن:\n${listText}`, threadID, event.messageID);
-      return;
-    }
-
-    // أمر تشغيل التكرار (حرب [ثواني] [الجملة])
-    if (cmd === "حرب" || cmd === "تكرار") {
-      const intervalSeconds = Number(parts[1]);
-      const phrase = text.replace(/^\S+\s+\S+\s*/, "").trim();
-
-      if (isNaN(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 3600 || !phrase) {
-        api.sendMessage(
-          "⚠️ الصيغة الصحيحة:\nحرب [ثواني] [الجملة]\nمثال:\nحرب 4 أهلاً بالجميع",
-          threadID,
-          event.messageID
-        );
-        return;
-      }
-
-      startWarLoop(api, threadID, intervalSeconds, phrase);
-      api.sendMessage(
-        `🔁 تم بدء إرسال "${phrase}" كل ${intervalSeconds} ثانية. اكتب (ايقاف الحرب) للإيقاف.`,
-        threadID,
-        event.messageID
-      );
-      return;
-    }
-
-    // أمر إيقاف التكرار
-    if (
-      text === "ايقاف الحرب" ||
-      text === "إيقاف الحرب" ||
-      text === "ايقاف التكرار" ||
-      text === "إيقاف التكرار"
-    ) {
-      const stopped = stopWarLoop(threadID);
-      api.sendMessage(
-        stopped ? "🛑 تم إيقاف الحرب." : "ℹ️ لا توجد حرب نشطة حالياً هنا.",
-        threadID,
-        event.messageID
-      );
       return;
     }
 
@@ -497,7 +609,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     if (cmd === "حالة" || cmd === "status") {
       const activeWar = warLoops.get(threadID);
       api.sendMessage(
-        `${BOT_NAME} Status:\n• State: ${botEnabled ? "Online" : "Paused"}\n• War: ${activeWar ? `${activeWar.intervalSeconds}s` : "Off"}\n• Protected Name: ${settings.protectedName || "None"}\n• Admins: ${botAdmins.size}`,
+        `${BOT_NAME} Status:\n• State: ${botEnabled ? "Online" : "Paused"}\n• War: ${activeWar ? `start ${activeWar.startDelaySeconds}s / every ${activeWar.intervalSeconds}s` : "Off"}\n• Protected Name: ${settings.protectedName || "None"}\n• Admins: ${botAdmins.size}`,
         threadID,
         event.messageID
       );
@@ -521,13 +633,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     // توافق مع ping القديم
     if (cmd === "ping") {
       api.sendMessage(`${BOT_NAME}: Pong!`, threadID, event.messageID);
-      return;
-    }
-
-    // رد محادثة ذكي للمالك عند كتابة أي جملة غير مرتبطة بأمر محدد
-    if (isOwner && rawBody.length > 0) {
-      const replyText = generateSmartReply(rawBody);
-      api.sendMessage(replyText, threadID, event.messageID);
     }
   });
 });
