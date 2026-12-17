@@ -13,8 +13,11 @@ const tempAdmins = new Set();
 const OWNER_REACTIONS = ["❤️", "🔥", "😂", "👍", "😮", "👏", "💯", "✨"];
 let reactionIndex = 0;
 
-// إعدادات لكل مجموعة (threadID)
+// إعدادات لكل مجموعة أو دردشة (threadID)
 const groupSettings = new Map();
+
+// مؤقتات التكرار التلقائي لكل دردشة (threadID)
+const warLoops = new Map();
 
 function getSettings(threadID) {
   if (!groupSettings.has(threadID)) {
@@ -24,6 +27,33 @@ function getSettings(threadID) {
     });
   }
   return groupSettings.get(threadID);
+}
+
+function stopWarLoop(threadID) {
+  const existing = warLoops.get(threadID);
+  if (existing) {
+    clearInterval(existing.timer);
+    warLoops.delete(threadID);
+    return true;
+  }
+  return false;
+}
+
+function startWarLoop(api, threadID, intervalSeconds, phrase) {
+  stopWarLoop(threadID);
+  const ms = intervalSeconds * 1000;
+
+  const sendOnce = () => {
+    api.sendMessage(phrase, threadID, (err) => {
+      if (err) {
+        console.error("War loop send error:", err.message || err);
+      }
+    });
+  };
+
+  sendOnce();
+  const timer = setInterval(sendOnce, ms);
+  warLoops.set(threadID, { timer, intervalSeconds, phrase });
 }
 
 function sleep(ms) {
@@ -220,12 +250,18 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       const protectedStatus = settings.protectedName
         ? `مفعّلة (${settings.protectedName})`
         : "متوقفة";
+      const activeWar = warLoops.get(threadID);
+      const warStatus = activeWar
+        ? `نشط (${activeWar.intervalSeconds}ث - "${activeWar.phrase}")`
+        : "متوقف";
 
       const helpMsg =
         `📜 قائمة أوامر المالك (${BOT_NAME}):\n\n` +
         `• اوامر : عرض هذه القائمة\n` +
+        `• حرب [ثواني] [الجملة] : إرسال جملة كل مدة محددة بالثواني\n` +
+        `• ايقاف الحرب : إيقاف التكرار التلقائي\n` +
         `• ادمن [رد/منشن/ID] : إضافة أدمن\n` +
-        `• سحب [رد/منشن/ID] : سحب صلاحية الأدمن\n` +
+        `• سحب [رد/منشن/ID] : سحب الأدمن وقول "أيا روح امشي"\n` +
         `• الادمن : عرض قائمة الأدمن المضافة\n` +
         `• حماية الاسم [الاسم] : حماية اسم المجموعة\n` +
         `• إلغاء حماية الاسم : إيقاف حماية اسم المجموعة\n` +
@@ -234,9 +270,48 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         `• سلام : إرسال رسالة سلام بعد التأخير\n` +
         `• حالة : عرض حالة البوت\n` +
         `• إيقاف / تشغيل : إيقاف أو تشغيل البوت\n\n` +
-        `⚙️ الحماية: ${protectedStatus} | 👥 عدد الأدمن: ${tempAdmins.size}`;
+        `⚙️ الحماية: ${protectedStatus} | 🔁 الحرب: ${warStatus}`;
 
       api.sendMessage(helpMsg, threadID, event.messageID);
+      return;
+    }
+
+    // أمر تشغيل التكرار (حرب [ثواني] [الجملة])
+    if (cmd === "حرب" || cmd === "تكرار") {
+      const intervalSeconds = Number(parts[1]);
+      const phrase = text.replace(/^\S+\s+\S+\s*/, "").trim();
+
+      if (isNaN(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 3600 || !phrase) {
+        api.sendMessage(
+          "⚠️ الصيغة الصحيحة:\nحرب [ثواني] [الجملة]\nمثال:\nحرب 4 أهلاً بالجميع",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      startWarLoop(api, threadID, intervalSeconds, phrase);
+      api.sendMessage(
+        `🔁 تم بدء إرسال "${phrase}" كل ${intervalSeconds} ثانية. اكتب (ايقاف الحرب) للإيقاف.`,
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // أمر إيقاف التكرار
+    if (
+      text === "ايقاف الحرب" ||
+      text === "إيقاف الحرب" ||
+      text === "ايقاف التكرار" ||
+      text === "إيقاف التكرار"
+    ) {
+      const stopped = stopWarLoop(threadID);
+      api.sendMessage(
+        stopped ? "🛑 تم إيقاف الحرب." : "ℹ️ لا توجد حرب نشطة حالياً هنا.",
+        threadID,
+        event.messageID
+      );
       return;
     }
 
@@ -261,7 +336,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
-    // أمر سحب صلاحية الأدمن (للمالك فقط)
+    // أمر سحب صلاحية الأدمن والرد عليه بـ "أيا روح امشي"
     if (cmd === "سحب") {
       const targetID = extractTargetUserID(event, restText);
       if (!targetID) {
@@ -273,14 +348,13 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         return;
       }
 
-      const existed = tempAdmins.delete(targetID);
-      api.sendMessage(
-        existed
-          ? `🗑️ تم سحب الأدمن من الحساب (${targetID}).`
-          : `ℹ️ الحساب (${targetID}) لم يكن مضافاً في قائمة الأدمن.`,
-        threadID,
-        event.messageID
-      );
+      tempAdmins.delete(targetID);
+      const replyTargetMsgID =
+        event.type === "message_reply" && event.messageReply?.messageID
+          ? event.messageReply.messageID
+          : event.messageID;
+
+      api.sendMessage("أيا روح امشي", threadID, replyTargetMsgID);
       return;
     }
 
@@ -431,8 +505,9 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     // أمر الحالة
     if (cmd === "حالة" || cmd === "status") {
+      const activeWar = warLoops.get(threadID);
       api.sendMessage(
-        `${BOT_NAME} Status:\n• State: ${botEnabled ? "Online" : "Paused"}\n• Delay: ${settings.delaySeconds}s\n• Protected Name: ${settings.protectedName || "None"}\n• Admins: ${tempAdmins.size}`,
+        `${BOT_NAME} Status:\n• State: ${botEnabled ? "Online" : "Paused"}\n• Delay: ${settings.delaySeconds}s\n• War: ${activeWar ? `${activeWar.intervalSeconds}s` : "Off"}\n• Protected Name: ${settings.protectedName || "None"}\n• Admins: ${tempAdmins.size}`,
         threadID,
         event.messageID
       );
