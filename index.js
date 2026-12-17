@@ -60,14 +60,22 @@ function startWarLoop(api, threadID, startDelaySeconds, intervalSeconds, phrase)
   };
 
   const sendOnce = () => {
+    const active = warLoops.get(threadID);
+    if (!active || active !== state) return;
+
     api.sendMessage(phrase, threadID, (err) => {
       if (err) {
-        console.error("War loop send error:", err.message || err);
+        console.error("War loop send error:", err);
+      } else {
+        console.log(`War message sent to ${threadID}: ${phrase}`);
       }
     });
   };
 
   state.startTimeout = setTimeout(() => {
+    const active = warLoops.get(threadID);
+    if (!active || active !== state) return;
+
     sendOnce();
     state.intervalTimer = setInterval(sendOnce, intervalSeconds * 1000);
   }, startDelaySeconds * 1000);
@@ -122,6 +130,22 @@ function invokeApiMethod(fn, argsList) {
 
     trySignature(0);
   });
+}
+
+async function setGroupTitleSafely(api, threadID, title) {
+  const titleMethod = findMethod(api, [
+    "setTitle",
+    "changeThreadTitle",
+    "setThreadTitle",
+    "updateThreadTitle"
+  ]);
+  if (!titleMethod) {
+    throw new Error("No title method found in ws3-fca api");
+  }
+  await invokeApiMethod(titleMethod.fn, [
+    [title, threadID],
+    [threadID, title]
+  ]);
 }
 
 function extractTargetUserID(event, fallbackID) {
@@ -296,19 +320,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
       if (authorID !== botUserID && newName !== settings.protectedName) {
         try {
-          const titleMethod = findMethod(api, [
-            "setTitle",
-            "changeThreadTitle",
-            "setThreadTitle",
-            "updateThreadTitle"
-          ]);
-          if (!titleMethod) {
-            throw new Error("No title method found in ws3-fca api");
-          }
-          await invokeApiMethod(titleMethod.fn, [
-            [settings.protectedName, threadID],
-            [threadID, settings.protectedName]
-          ]);
+          await setGroupTitleSafely(api, threadID, settings.protectedName);
           api.sendMessage(
             `🛡️ تم إرجاع اسم المجموعة تلقائياً إلى: ${settings.protectedName}`,
             threadID
@@ -511,19 +523,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
       settings.protectedName = targetName;
       try {
-        const titleMethod = findMethod(api, [
-          "setTitle",
-          "changeThreadTitle",
-          "setThreadTitle",
-          "updateThreadTitle"
-        ]);
-        if (!titleMethod) {
-          throw new Error("No title method found in ws3-fca api");
-        }
-        await invokeApiMethod(titleMethod.fn, [
-          [targetName, threadID],
-          [threadID, targetName]
-        ]);
+        await setGroupTitleSafely(api, threadID, targetName);
         api.sendMessage(
           `✅ تم تفعيل حماية اسم المجموعة وضبطه على: ${targetName}`,
           threadID,
