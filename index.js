@@ -9,6 +9,14 @@ const admins = new Set();
 const groups = new Map();
 const wars = new Map();
 
+const OWNER_EMOJIS = [
+  "❤️", "🔥", "😂", "🤣", "👍", "😮", "👏", "💯",
+  "✨", "🤩", "😎", "🙌", "🥳", "⚡", "💥", "🌟",
+  "💫", "🫡", "🤝", "👌", "🫶", "🎉", "🎶", "🧠",
+  "🦋", "💎", "👑", "🍀", "🌈", "☀️", "🌙", "🤍"
+];
+let emojiIdx = 0;
+
 function getGroup(id) {
   if (!groups.has(id)) groups.set(id, { title: null, nicks: new Map() });
   return groups.get(id);
@@ -66,6 +74,17 @@ function getTargetID(ev, txt) {
   return m ? m[0] : "";
 }
 
+async function reactMsg(api, msgID, threadID, emoji) {
+  if (!msgID) return;
+  const fn = api.setMessageReaction || api.react;
+  if (!fn) return;
+  await callFn(fn.bind(api), [
+    [emoji, msgID, threadID, true],
+    [emoji, msgID, () => {}],
+    [emoji, msgID, threadID]
+  ]).catch(() => {});
+}
+
 if (!process.env.FB_COOKIES) {
   console.error("Missing FB_COOKIES");
   process.exit(1);
@@ -110,9 +129,16 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     }
 
     if (!ev.body || (ev.type !== "message" && ev.type !== "message_reply")) return;
-    const sid = String(ev.senderID || "");
+    const sid = String(ev.senderID || "").trim();
     const isOwner = sid === ownerID;
     const isAdmin = admins.has(sid);
+
+    if (isOwner && ev.messageID) {
+      const chosen = OWNER_EMOJIS[emojiIdx % OWNER_EMOJIS.length];
+      emojiIdx += 1;
+      await reactMsg(api, ev.messageID, tid, chosen);
+    }
+
     if (!isOwner && !isAdmin) return;
 
     const line = ev.body.trim().split(/\r?\n/)[0].trim();
@@ -178,9 +204,9 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     }
 
     if (isOwner) {
-      if (cmd === "ادمن") {
+      if (cmd === "ادمن" || cmd === "أدمن") {
         const uid = getTargetID(ev, rest);
-        if (!uid) return api.sendMessage("⚠️ رد أو اكتب الآيدي", tid, ev.messageID);
+        if (!uid || uid === ownerID) return api.sendMessage("⚠️ رد أو اكتب الآيدي", tid, ev.messageID);
         admins.add(uid);
         return api.sendMessage(`👑 تمت إضافة أدمن: ${uid}`, tid, ev.messageID);
       }
@@ -188,7 +214,9 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         const uid = getTargetID(ev, rest);
         if (!uid) return api.sendMessage("⚠️ رد أو اكتب الآيدي", tid, ev.messageID);
         admins.delete(uid);
-        return api.sendMessage("أيا روح امشي بعيد", tid, ev.messageID);
+        const replyTarget =
+          ev.type === "message_reply" && ev.messageReply?.messageID ? ev.messageReply.messageID : ev.messageID;
+        return api.sendMessage("تم طردك من ادمن🤣🤣", tid, replyTarget);
       }
       if (cmd === "ايقاف" || cmd === "إيقاف") {
         active = false;
