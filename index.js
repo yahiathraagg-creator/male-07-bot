@@ -23,6 +23,55 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function findMethod(api, candidates) {
+  for (const name of candidates) {
+    if (typeof api[name] === "function") {
+      return { name, fn: api[name].bind(api) };
+    }
+  }
+  return null;
+}
+
+function invokeApiMethod(fn, argsList) {
+  return new Promise((resolve, reject) => {
+    let lastError = new Error("Unsupported signature");
+
+    const trySignature = (idx) => {
+      if (idx >= argsList.length) {
+        reject(lastError);
+        return;
+      }
+
+      const currentArgs = argsList[idx];
+      let settled = false;
+
+      const done = (err, data) => {
+        if (settled) return;
+        settled = true;
+        if (err) {
+          lastError = err instanceof Error ? err : new Error(String(err));
+          trySignature(idx + 1);
+        } else {
+          resolve(data);
+        }
+      };
+
+      try {
+        const result = fn(...currentArgs, done);
+        if (result && typeof result.then === "function") {
+          result.then((data) => done(null, data)).catch((err) => done(err));
+        } else if (fn.length <= currentArgs.length) {
+          done(null, result);
+        }
+      } catch (err) {
+        done(err);
+      }
+    };
+
+    trySignature(0);
+  });
+}
+
 if (!process.env.FB_COOKIES) {
   console.error("Missing FB_COOKIES environment variable");
   process.exit(1);
@@ -77,7 +126,19 @@ login({ appState }, { listenEvents: true }, (err, api) => {
           if (settings.delaySeconds > 0) {
             await sleep(settings.delaySeconds * 1000);
           }
-          await api.setTitle(settings.protectedName, threadID);
+          const titleMethod = findMethod(api, [
+            "setTitle",
+            "changeThreadTitle",
+            "setThreadTitle",
+            "updateThreadTitle"
+          ]);
+          if (!titleMethod) {
+            throw new Error("No title method found in ws3-fca api");
+          }
+          await invokeApiMethod(titleMethod.fn, [
+            [settings.protectedName, threadID],
+            [threadID, settings.protectedName]
+          ]);
           api.sendMessage(
             `🛡️ تم إرجاع اسم المجموعة تلقائياً إلى: ${settings.protectedName}`,
             threadID
@@ -136,7 +197,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       const targetName = text.replace(/^حماية الاسم\s*/i, "").trim();
       if (!targetName) {
         api.sendMessage(
-          "⚠️ اكتب الاسم الذي تريد حمايته، مثال:\nحماية الاسم أبطال الجزائر",
+          "⚠️ اكتب الاسم الذي تريد حمايته، مثال:\nحماية الاسم ويو",
           threadID,
           event.messageID
         );
@@ -145,15 +206,28 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
       settings.protectedName = targetName;
       try {
-        await api.setTitle(targetName, threadID);
+        const titleMethod = findMethod(api, [
+          "setTitle",
+          "changeThreadTitle",
+          "setThreadTitle",
+          "updateThreadTitle"
+        ]);
+        if (!titleMethod) {
+          throw new Error("No title method found in ws3-fca api");
+        }
+        await invokeApiMethod(titleMethod.fn, [
+          [targetName, threadID],
+          [threadID, targetName]
+        ]);
         api.sendMessage(
           `✅ تم تفعيل حماية اسم المجموعة وضبطه على: ${targetName}`,
           threadID,
           event.messageID
         );
       } catch (e) {
+        console.error("Title error:", e.message);
         api.sendMessage(
-          `✅ تم حفظ اسم الحماية (${targetName})، لكن تعذر تغييره الآن. تأكد من صلاحيات البوت في المجموعة.`,
+          `✅ تم حفظ اسم الحماية (${targetName})، لكن تعذر تغييره الآن: ${e.message}`,
           threadID,
           event.messageID
         );
@@ -172,7 +246,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     if (cmd === "كنية") {
       if (!restText) {
         api.sendMessage(
-          "⚠️ اكتب الكنية المطلوبة، مثال:\nكنية القائد\n(أو رد على رسالة شخص واكتب: كنية لقب)",
+          "⚠️ اكتب الكنية المطلوبة، مثال:\nكنية يحيى",
           threadID,
           event.messageID
         );
@@ -188,13 +262,28 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         if (settings.delaySeconds > 0) {
           await sleep(settings.delaySeconds * 1000);
         }
-        await api.changeNickname(restText, threadID, targetUserID);
+        const nickMethod = findMethod(api, [
+          "changeNickname",
+          "setNickname",
+          "changeNickName",
+          "setNickName",
+          "updateNickname"
+        ]);
+        if (!nickMethod) {
+          throw new Error("No nickname method found in ws3-fca api");
+        }
+        await invokeApiMethod(nickMethod.fn, [
+          [restText, threadID, targetUserID],
+          [threadID, targetUserID, restText],
+          [restText, threadID]
+        ]);
         api.sendMessage(
           `🏷️ تم تغيير الكنية إلى: ${restText}`,
           threadID,
           event.messageID
         );
       } catch (e) {
+        console.error("Nickname error:", e.message);
         api.sendMessage(
           `❌ لم أتمكن من تغيير الكنية: ${e.message}`,
           threadID,
