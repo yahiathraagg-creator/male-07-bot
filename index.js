@@ -289,8 +289,7 @@ function generateHumanLikeReply(messageText) {
     `واضح قصدك في "${clean}"، تحب نكمل نقاش فيه ولا ناخذ زاوية ثانية؟`,
     `سمعتك كويس بخصوص "${clean}"، وش رأيك نرتب الخطوة الجاية؟`
   ]);
-}
-
+        }
 if (!process.env.FB_COOKIES) {
   console.error("Missing FB_COOKIES environment variable");
   process.exit(1);
@@ -382,4 +381,353 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     }
 
     const firstLine = text.split(/\r?\n/)[0].trim();
-    const parts = firstLine.split(/\
+    const parts = firstLine.split(/\s+/);
+    const cmd = (parts[0] || "").toLowerCase();
+    const restText = firstLine.slice(parts[0].length).trim();
+
+    if (!botEnabled && !(isOwner && (cmd === "تشغيل" || cmd === "on"))) return;
+
+    // محادثة طبيعية عند كتابة: مالي 07 [جملة] أو مالي07 [جملة]
+    const malePrefixMatch = rawBody.trim().match(/^(?:مالي|male)\s*07(?:\s+([\s\S]*))?$/i);
+    if (malePrefixMatch) {
+      const promptText = (malePrefixMatch[1] || "").trim();
+      const replyText = generateHumanLikeReply(promptText);
+      api.sendMessage(replyText, threadID, event.messageID);
+      return;
+    }
+
+    // أمر عرض الأوامر
+    if (cmd === "اوامر" || cmd === "أوامر") {
+      const protectedStatus = settings.protectedName
+        ? `مفعّلة (${settings.protectedName})`
+        : "متوقفة";
+      const activeWar = warLoops.get(threadID);
+      const warStatus = activeWar
+        ? `نشط (بداية ${activeWar.startDelaySeconds}ث - كل ${activeWar.intervalSeconds}ث${activeWar.journalNumber ? ` - جريدة #${activeWar.journalNumber}` : ""})`
+        : "متوقف";
+
+      const helpMsg =
+        `📜 قائمة أوامر (${BOT_NAME}):\n\n` +
+        `• اوامر : عرض هذه القائمة\n` +
+        `• مالي 07 [الجملة] : التحدث مع البوت كإنسان والحصول على رد\n` +
+        `• حفظ [الرقم] [الجريدة أو بالرد على رسالة] : حفظ جريدة برقم\n` +
+        `• الجرائد : عرض أرقام الجرائد المحفوظة\n` +
+        `• حذف جريدة [الرقم] : حذف جريدة محفوظة\n` +
+        `• حرب [بداية_ثواني] [تأخير_ثواني] [رقم_الجريدة أو نص] : بدء التكرار\n` +
+        `• ايقاف الحرب : إيقاف التكرار التلقائي\n` +
+        `• ادمن [رد/منشن/ID] : إضافة أدمن (للمالك)\n` +
+        `• سحب [رد/منشن/ID] : سحب الأدمن وقول "أيا روح امشي بعيد" (للمالك)\n` +
+        `• الادمن : عرض قائمة الأدمن المضافة\n` +
+        `• حماية الاسم [الاسم] : حماية اسم المجموعة\n` +
+        `• إلغاء حماية الاسم : إيقاف حماية اسم المجموعة\n` +
+        `• كنية [اللقب] : تغيير كنية الشخص بالرد أو كنيتك\n` +
+        `• سلام : إرسال رسالة سلام\n` +
+        `• حالة : عرض حالة البوت\n` +
+        `• إيقاف / تشغيل : إيقاف أو تشغيل البوت (للمالك)\n\n` +
+        `⚙️ الحماية: ${protectedStatus} | 🔁 الحرب: ${warStatus} | 📰 الجرائد: ${savedJournals.size}`;
+
+      api.sendMessage(helpMsg, threadID, event.messageID);
+      return;
+    }
+
+    // حفظ جريدة برقم: حفظ [رقم] [نص] أو بالرد على رسالة مع كتابة: حفظ [رقم]
+    if (cmd === "حفظ") {
+      const journalNum = (parts[1] || "").trim();
+      if (!journalNum) {
+        api.sendMessage(
+          "⚠️ اكتب رقم الجريدة، مثال:\nحفظ 2 [نص الجريدة]\nأو بالرد على رسالة واكتب: حفظ 2",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      const inlineAfterNum = text.replace(/^\S+\s+\S+\s*/, "");
+      const repliedBody =
+        event.type === "message_reply" && event.messageReply?.body
+          ? String(event.messageReply.body)
+          : "";
+
+      const contentToSave = inlineAfterNum.trim().length > 0 ? inlineAfterNum : repliedBody;
+      if (!contentToSave || !contentToSave.trim()) {
+        api.sendMessage(
+          "⚠️ لم أجد نص الجريدة. اكتب النص بعد الرقم أو رد على رسالة الجريدة واكتب: حفظ " + journalNum,
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      savedJournals.set(journalNum, contentToSave);
+      api.sendMessage(
+        `📰 تم حفظ الجريدة تحت الرقم (${journalNum}).\nلتشغيلها في الحرب اكتب:\nحرب [مدة_البداية] [التأخير] ${journalNum}`,
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // عرض قائمة الجرائد المحفوظة
+    if (cmd === "الجرائد" || cmd === "جرائد") {
+      if (savedJournals.size === 0) {
+        api.sendMessage("📰 لا توجد جرائد محفوظة حالياً.", threadID, event.messageID);
+        return;
+      }
+
+      const entries = Array.from(savedJournals.entries()).map(([num, content]) => {
+        const preview = content.replace(/\s+/g, " ").trim().slice(0, 45);
+        return `• رقم (${num}): ${preview}${content.length > 45 ? "..." : ""}`;
+      });
+
+      api.sendMessage(`📰 الجرائد المحفوظة:\n\n${entries.join("\n")}`, threadID, event.messageID);
+      return;
+    }
+
+    // حذف جريدة محفوظة
+    if (/^(?:حذف\s+جريدة|حذف_جريدة)\s+/i.test(firstLine)) {
+      const targetNum = firstLine.replace(/^(?:حذف\s+جريدة|حذف_جريدة)\s+/i, "").trim();
+      if (!targetNum || !savedJournals.has(targetNum)) {
+        api.sendMessage("⚠️ لم يتم العثور على جريدة بهذا الرقم.", threadID, event.messageID);
+        return;
+      }
+      savedJournals.delete(targetNum);
+      api.sendMessage(`🗑️ تم حذف الجريدة رقم (${targetNum}).`, threadID, event.messageID);
+      return;
+    }
+
+    // أمر الحرب: حرب [مدة_البداية] [مدة_التأخير] [رقم_الجريدة أو نص]
+    if (cmd === "حرب" || cmd === "تكرار") {
+      const startDelaySeconds = Number(parts[1]);
+      const intervalSeconds = Number(parts[2]);
+      const targetArg = text.replace(/^\S+\s+\S+\s+\S+\s*/, "");
+
+      if (
+        isNaN(startDelaySeconds) ||
+        startDelaySeconds < 0 ||
+        startDelaySeconds > 3600 ||
+        isNaN(intervalSeconds) ||
+        intervalSeconds < 1 ||
+        intervalSeconds > 3600 ||
+        !targetArg.trim()
+      ) {
+        api.sendMessage(
+          "⚠️ الصيغة الصحيحة:\nحرب [مدة_البداية_ثواني] [تأخير_ثواني] [رقم_الجريدة أو الجملة]\nمثال:\nحرب 3 5 1",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      const trimmedArg = targetArg.trim();
+      let phraseToSend = targetArg;
+      let journalNumber = null;
+
+      if (savedJournals.has(trimmedArg)) {
+        phraseToSend = savedJournals.get(trimmedArg);
+        journalNumber = trimmedArg;
+      }
+
+      startWarLoop(api, threadID, startDelaySeconds, intervalSeconds, phraseToSend, journalNumber);
+      return;
+    }
+
+    // أمر إيقاف الحرب
+    if (
+      text === "ايقاف الحرب" ||
+      text === "إيقاف الحرب" ||
+      text === "ايقاف التكرار" ||
+      text === "إيقاف التكرار"
+    ) {
+      const stopped = stopWarLoop(threadID);
+      api.sendMessage(
+        stopped ? "🛑 تم إيقاف الحرب." : "ℹ️ لا توجد حرب نشطة حالياً هنا.",
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // أمر إعطاء أدمن (للمالك فقط، ويمنح الشخص صلاحية استخدام أوامر البوت)
+    if (cmd === "ادمن" || cmd === "أدمن") {
+      if (!isOwner) return;
+
+      const targetID = extractTargetUserID(event, restText);
+      if (!targetID || targetID === effectiveOwnerID) {
+        api.sendMessage(
+          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لإعطائه أدمن، مثال:\nادمن 1000123456789",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      botAdmins.add(targetID);
+      api.sendMessage(
+        `✅ تم إعطاء أدمن للحساب (${targetID}) وأصبح بإمكانه استخدام أوامر البوت.`,
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // أمر سحب صلاحية الأدمن والرد بـ "أيا روح امشي بعيد" (للمالك فقط)
+    if (cmd === "سحب") {
+      if (!isOwner) return;
+
+      const targetID = extractTargetUserID(event, restText);
+      if (!targetID) {
+        api.sendMessage(
+          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لسحب الأدمن، مثال:\nسحب 1000123456789",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      botAdmins.delete(targetID);
+      const replyTargetMsgID =
+        event.type === "message_reply" && event.messageReply?.messageID
+          ? event.messageReply.messageID
+          : event.messageID;
+
+      api.sendMessage("أيا روح امشي بعيد", threadID, replyTargetMsgID);
+      return;
+    }
+
+    // عرض قائمة الأدمن المضافة حالياً
+    if (cmd === "الادمن" || cmd === "الأدمن") {
+      const listText =
+        botAdmins.size > 0
+          ? Array.from(botAdmins).map((id, i) => `${i + 1}. ${id}`).join("\n")
+          : "لا يوجد أي شخص مضاف حالياً.";
+      api.sendMessage(`👥 قائمة الأدمن:\n${listText}`, threadID, event.messageID);
+      return;
+    }
+
+    // أمر حماية اسم المجموعة
+    if (firstLine.startsWith("حماية الاسم")) {
+      const targetName = firstLine.replace(/^حماية الاسم\s*/i, "").trim();
+      if (!targetName) {
+        api.sendMessage(
+          "⚠️ اكتب الاسم الذي تريد حمايته، مثال:\nحماية الاسم ويو",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      settings.protectedName = targetName;
+      try {
+        await setGroupTitleSafely(api, threadID, targetName);
+        api.sendMessage(
+          `✅ تم تفعيل حماية اسم المجموعة وضبطه على: ${targetName}`,
+          threadID,
+          event.messageID
+        );
+      } catch (e) {
+        console.error("Title error:", e.message);
+        api.sendMessage(
+          `✅ تم حفظ اسم الحماية (${targetName})، لكن تعذر تغييره الآن: ${e.message}`,
+          threadID,
+          event.messageID
+        );
+      }
+      return;
+    }
+
+    // أمر إلغاء حماية الاسم
+    if (firstLine === "إلغاء حماية الاسم" || firstLine === "الغاء حماية الاسم") {
+      settings.protectedName = null;
+      api.sendMessage("🔓 تم إلغاء حماية اسم المجموعة.", threadID, event.messageID);
+      return;
+    }
+
+    // أمر تغيير الكنية
+    if (cmd === "كنية") {
+      if (!restText) {
+        api.sendMessage(
+          "⚠️ اكتب الكنية المطلوبة، مثال:\nكنية يحيى",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      const targetUserID =
+        event.type === "message_reply" && event.messageReply?.senderID
+          ? String(event.messageReply.senderID)
+          : senderID;
+
+      try {
+        const nickMethod = findMethod(api, [
+          "changeNickname",
+          "setNickname",
+          "changeNickName",
+          "setNickName",
+          "updateNickname"
+        ]);
+        if (!nickMethod) {
+          throw new Error("No nickname method found in ws3-fca api");
+        }
+        await invokeApiMethod(nickMethod.fn, [
+          [restText, threadID, targetUserID],
+          [threadID, targetUserID, restText],
+          [restText, threadID]
+        ]);
+        api.sendMessage(
+          `🏷️ تم تغيير الكنية إلى: ${restText}`,
+          threadID,
+          event.messageID
+        );
+      } catch (e) {
+        console.error("Nickname error:", e.message);
+        api.sendMessage(
+          `❌ لم أتمكن من تغيير الكنية: ${e.message}`,
+          threadID,
+          event.messageID
+        );
+      }
+      return;
+    }
+
+    // أمر السلام
+    if (cmd === "سلام") {
+      api.sendMessage(
+        `وعليكم السلام ورحمة الله وبركاته 🌿 أهلاً بك في ${BOT_NAME}`,
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // أمر الحالة
+    if (cmd === "حالة" || cmd === "status") {
+      const activeWar = warLoops.get(threadID);
+      api.sendMessage(
+        `${BOT_NAME} Status:\n• State: ${botEnabled ? "Online" : "Paused"}\n• War: ${activeWar ? `start ${activeWar.startDelaySeconds}s / every ${activeWar.intervalSeconds}s` : "Off"}\n• Protected Name: ${settings.protectedName || "None"}\n• Admins: ${botAdmins.size}\n• Saved Journals: ${savedJournals.size}`,
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // إيقاف وتشغيل البوت (للمالك فقط)
+    if (isOwner) {
+      if (cmd === "إيقاف" || cmd === "ايقاف" || cmd === "off") {
+        botEnabled = false;
+        api.sendMessage(`${BOT_NAME}: تم إيقاف البوت مؤقتاً.`, threadID, event.messageID);
+        return;
+      }
+      if (cmd === "تشغيل" || cmd === "on") {
+        botEnabled = true;
+        api.sendMessage(`${BOT_NAME}: تم تشغيل البوت.`, threadID, event.messageID);
+        return;
+      }
+    }
+
+    // توافق مع ping القديم
+    if (cmd === "ping") {
+      api.sendMessage(`${BOT_NAME}: Pong!`, threadID, event.messageID);
+    }
+  });
+});
