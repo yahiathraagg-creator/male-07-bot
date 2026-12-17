@@ -67,18 +67,59 @@ function callFn(fn, list) {
   });
 }
 
+function pickMethod(api, names) {
+  for (const name of names) {
+    if (typeof api[name] === "function") {
+      return { name, fn: api[name].bind(api) };
+    }
+  }
+  return null;
+}
+
+async function applyGroupTitle(api, threadID, title) {
+  const m = pickMethod(api, [
+    "setTitle",
+    "changeThreadTitle",
+    "setThreadTitle",
+    "updateThreadTitle"
+  ]);
+  if (!m) throw new Error("لا توجد دالة لتغيير اسم المجموعة في ws3-fca");
+  await callFn(m.fn, [
+    [title, threadID],
+    [threadID, title]
+  ]);
+  return m.name;
+}
+
+async function applyNickname(api, threadID, userID, nick) {
+  const m = pickMethod(api, [
+    "changeNickname",
+    "setNickname",
+    "changeNickName",
+    "setNickName",
+    "updateNickname"
+  ]);
+  if (!m) throw new Error("لا توجد دالة لتغيير الكنية في ws3-fca");
+  await callFn(m.fn, [
+    [nick, threadID, userID],
+    [threadID, userID, nick],
+    [nick, threadID]
+  ]);
+  return m.name;
+}
+
 function getTargetID(ev, txt) {
-  if (ev.type === "message_reply" && ev.messageReply?.senderID) return String(ev.messageReply.senderID);
-  if (ev.mentions && Object.keys(ev.mentions).length) return String(Object.keys(ev.mentions)[0]);
+  if (ev.type === "message_reply" && ev.messageReply?.senderID) return String(ev.messageReply.senderID).trim();
+  if (ev.mentions && Object.keys(ev.mentions).length) return String(Object.keys(ev.mentions)[0]).trim();
   const m = String(txt || "").match(/\d{5,}/);
   return m ? m[0] : "";
 }
 
 async function reactMsg(api, msgID, threadID, emoji) {
   if (!msgID) return;
-  const fn = api.setMessageReaction || api.react;
-  if (!fn) return;
-  await callFn(fn.bind(api), [
+  const m = pickMethod(api, ["setMessageReaction", "react"]);
+  if (!m) return;
+  await callFn(m.fn, [
     [emoji, msgID, threadID, true],
     [emoji, msgID, () => {}],
     [emoji, msgID, threadID]
@@ -111,19 +152,32 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     if (ev.type === "event" && ev.logMessageType === "log:thread-name" && g.title) {
       const name = ev.logMessageData?.name || "";
       if (String(ev.author || "") !== botID && name !== g.title) {
-        const fn = api.setTitle || api.changeThreadTitle;
-        if (fn) await callFn(fn.bind(api), [[g.title, tid], [tid, g.title]]).catch(() => {});
+        try {
+          await applyGroupTitle(api, tid, g.title);
+          api.sendMessage(`🛡️ تم إرجاع اسم المجموعة إلى: ${g.title}`, tid);
+        } catch (e) {
+          console.error("Title restore failed:", e.message);
+        }
       }
       return;
     }
 
-    if (ev.type === "event" && ev.logMessageType === "log:user-nickname") {
-      const uid = String(ev.logMessageData?.participant_id || "");
+    if (
+      ev.type === "event" &&
+      (ev.logMessageType === "log:user-nickname" || ev.logMessageType === "log:thread-nickname")
+    ) {
+      const uid = String(
+        ev.logMessageData?.participant_id || ev.logMessageData?.user_id || ""
+      ).trim();
       const nick = String(ev.logMessageData?.nickname || "");
       const want = g.nicks.get(uid);
       if (want && String(ev.author || "") !== botID && nick !== want) {
-        const fn = api.changeNickname || api.setNickname;
-        if (fn) await callFn(fn.bind(api), [[want, tid, uid], [tid, uid, want]]).catch(() => {});
+        try {
+          await applyNickname(api, tid, uid, want);
+          api.sendMessage(`🏷️ تم إرجاع الكنية المحمية إلى: ${want}`, tid);
+        } catch (e) {
+          console.error("Nickname restore failed:", e.message);
+        }
       }
       return;
     }
@@ -150,7 +204,19 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     if (cmd === "اوامر" || cmd === "أوامر") {
       api.sendMessage(
-        `📜 ${BOT_NAME}:\n• اوامر\n• حماية اسم [الاسم]\n• حماية كنية [اللقب]\n• حرب [بداية] [تأخير] [جملة]\n• ايقاف الحرب\n• سلام\n• حالة\n• ادمن / سحب\n• ايقاف / تشغيل`,
+        `📜 ${BOT_NAME}:\n` +
+          `• اوامر\n` +
+          `• حماية اسم [الاسم]\n` +
+          `• كنية [اللقب]\n` +
+          `• حماية كنية [اللقب]\n` +
+          `• حرب [بداية] [تأخير] [جملة]\n` +
+          `• ايقاف الحرب\n` +
+          `• سلام\n` +
+          `• حالة\n` +
+          `• ادمن [رد/منشن/ID]\n` +
+          `• سحب [رد/منشن/ID]\n` +
+          `• الادمن\n` +
+          `• ايقاف / تشغيل`,
         tid,
         ev.messageID
       );
@@ -161,19 +227,42 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       const title = line.replace(/^حماية اسم\s*/i, "").trim();
       if (!title) return api.sendMessage("⚠️ مثال: حماية اسم الأبطال", tid, ev.messageID);
       g.title = title;
-      const fn = api.setTitle || api.changeThreadTitle;
-      if (fn) await callFn(fn.bind(api), [[title, tid], [tid, title]]).catch(() => {});
-      return api.sendMessage(`🛡️ تمت حماية الاسم: ${title}`, tid, ev.messageID);
+      try {
+        const used = await applyGroupTitle(api, tid, title);
+        console.log("Group title updated via:", used);
+        return api.sendMessage(`🛡️ تمت حماية وتغيير اسم المجموعة إلى: ${title}`, tid, ev.messageID);
+      } catch (e) {
+        console.error("Title update error:", e.message);
+        return api.sendMessage(`⚠️ تم حفظ الحماية (${title})، لكن فشل التغيير: ${e.message}`, tid, ev.messageID);
+      }
+    }
+
+    if (cmd === "كنية") {
+      if (!rest) return api.sendMessage("⚠️ مثال: كنية الصقر", tid, ev.messageID);
+      const uid = getTargetID(ev, rest) || sid;
+      try {
+        const used = await applyNickname(api, tid, uid, rest);
+        console.log("Nickname updated via:", used);
+        return api.sendMessage(`🏷️ تم تغيير الكنية إلى: ${rest}`, tid, ev.messageID);
+      } catch (e) {
+        console.error("Nickname update error:", e.message);
+        return api.sendMessage(`⚠️ فشل تغيير الكنية: ${e.message}`, tid, ev.messageID);
+      }
     }
 
     if (line.startsWith("حماية كنية")) {
       const nick = line.replace(/^حماية كنية\s*/i, "").trim();
-      if (!nick) return api.sendMessage("⚠️ مثال: حماية كنية الصقر", tid, ev.messageID);
+      if (!nick) return api.sendMessage("⚠️ مثال: حماية كنية الأسد", tid, ev.messageID);
       const uid = getTargetID(ev, rest) || sid;
       g.nicks.set(uid, nick);
-      const fn = api.changeNickname || api.setNickname;
-      if (fn) await callFn(fn.bind(api), [[nick, tid, uid], [tid, uid, nick]]).catch(() => {});
-      return api.sendMessage(`🏷️ تمت حماية الكنية: ${nick}`, tid, ev.messageID);
+      try {
+        const used = await applyNickname(api, tid, uid, nick);
+        console.log("Protected nickname applied via:", used);
+        return api.sendMessage(`🔒 تمت حماية وتغيير الكنية إلى: ${nick}`, tid, ev.messageID);
+      } catch (e) {
+        console.error("Protected nickname error:", e.message);
+        return api.sendMessage(`⚠️ تم حفظ حماية الكنية (${nick})، لكن فشل التغيير: ${e.message}`, tid, ev.messageID);
+      }
     }
 
     if (cmd === "حرب") {
@@ -217,6 +306,10 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         const replyTarget =
           ev.type === "message_reply" && ev.messageReply?.messageID ? ev.messageReply.messageID : ev.messageID;
         return api.sendMessage("تم طردك من ادمن🤣🤣", tid, replyTarget);
+      }
+      if (cmd === "الادمن" || cmd === "الأدمن") {
+        const list = Array.from(admins).map((id, i) => `${i + 1}. ${id}`).join("\n");
+        return api.sendMessage(list ? `👥 قائمة الأدمن:\n${list}` : "👥 لا يوجد أدمن مضافون حالياً.", tid, ev.messageID);
       }
       if (cmd === "ايقاف" || cmd === "إيقاف") {
         active = false;
