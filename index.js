@@ -2,11 +2,18 @@ require("dotenv").config();
 const { login } = require("ws3-fca");
 
 const BOT_NAME = process.env.BOT_NAME || "Male_07";
-const OWNER_ID = String(process.env.OWNER_ID || "");
+const OWNER_ID = String(process.env.OWNER_ID || "").trim();
 
 let botEnabled = true;
 
-// إعدادات قابلة للتعديل لكل مجموعة (threadID)
+// قائمة الأدمن (يضيفهم المالك فقط، ولا تمنحهم صلاحية إصدار أوامر للبوت)
+const tempAdmins = new Set();
+
+// إيموجيات متنوعة للتفاعل مع رسائلك عندما تتحدث مع الآخرين
+const OWNER_REACTIONS = ["❤️", "🔥", "😂", "👍", "😮", "👏", "💯", "✨"];
+let reactionIndex = 0;
+
+// إعدادات لكل مجموعة (threadID)
 const groupSettings = new Map();
 
 function getSettings(threadID) {
@@ -72,6 +79,32 @@ function invokeApiMethod(fn, argsList) {
   });
 }
 
+function extractTargetUserID(event, fallbackID) {
+  if (event.type === "message_reply" && event.messageReply?.senderID) {
+    return String(event.messageReply.senderID).trim();
+  }
+  if (event.mentions && typeof event.mentions === "object") {
+    const mentionKeys = Object.keys(event.mentions);
+    if (mentionKeys.length > 0) {
+      return String(mentionKeys[0]).trim();
+    }
+  }
+  const digitsMatch = String(fallbackID || "").match(/\d{5,}/);
+  return digitsMatch ? digitsMatch[0] : "";
+}
+
+async function reactToMessage(api, messageID, threadID, emoji) {
+  if (!messageID) return;
+  const reactMethod = findMethod(api, ["setMessageReaction", "react"]);
+  if (!reactMethod) return;
+
+  await invokeApiMethod(reactMethod.fn, [
+    [emoji, messageID, threadID, true],
+    [emoji, messageID, () => {}],
+    [emoji, messageID, threadID]
+  ]).catch(() => {});
+}
+
 if (!process.env.FB_COOKIES) {
   console.error("Missing FB_COOKIES environment variable");
   process.exit(1);
@@ -92,6 +125,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
   }
 
   const botUserID = String(api.getCurrentUserID());
+  const effectiveOwnerID = OWNER_ID || botUserID;
 
   api.setOptions({
     listenEvents: true,
@@ -99,7 +133,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     updatePresence: false
   });
 
-  console.log(`${BOT_NAME} is online and listening...`);
+  console.log(`${BOT_NAME} is online. Owner ID: ${effectiveOwnerID}`);
 
   api.listenMqtt(async (listenErr, event) => {
     if (listenErr) {
@@ -112,7 +146,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     const settings = getSettings(threadID);
 
-    // 1. مراقبة أحداث تغيير اسم المجموعة لحمايته
+    // 1. حماية اسم المجموعة من التغيير بواسطة أي شخص آخر
     if (
       event.type === "event" &&
       event.logMessageType === "log:thread-name" &&
@@ -150,14 +184,26 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
-    // 2. معالجة الرسائل النصية
+    // 2. معالجة الرسائل
     if (event.type !== "message" && event.type !== "message_reply") return;
     if (!event.body) return;
 
-    const rawBody = event.body.trim();
-    const senderID = String(event.senderID);
+    const senderID = String(event.senderID || "").trim();
+    const isOwner = senderID === effectiveOwnerID;
 
-    // دعم الأوامر القديمة بالبادئة ! للتوافق
+    // تفاعل البوت بإيموجيات مختلفة على رسائلك عندما تتحدث مع أشخاص
+    if (isOwner && event.messageID) {
+      const chosenEmoji = OWNER_REACTIONS[reactionIndex % OWNER_REACTIONS.length];
+      reactionIndex += 1;
+      await reactToMessage(api, event.messageID, threadID, chosenEmoji);
+    }
+
+    // البوت يرد وينفذ الأوامر لك أنت فقط (المالك) ولا يرد لأي شخص آخر حتى لو كان أدمن
+    if (!isOwner) {
+      return;
+    }
+
+    const rawBody = event.body.trim();
     let text = rawBody;
     if (text.startsWith("!")) {
       text = text.slice(1).trim();
@@ -169,26 +215,82 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     if (!botEnabled && cmd !== "تشغيل" && cmd !== "on") return;
 
-    // أمر عرض جميع الأوامر
+    // أمر عرض الأوامر (للمالك فقط)
     if (cmd === "اوامر" || cmd === "أوامر") {
       const protectedStatus = settings.protectedName
         ? `مفعّلة (${settings.protectedName})`
         : "متوقفة";
 
       const helpMsg =
-        `📜 قائمة أوامر ${BOT_NAME}:\n\n` +
+        `📜 قائمة أوامر المالك (${BOT_NAME}):\n\n` +
         `• اوامر : عرض هذه القائمة\n` +
-        `• حماية الاسم [الاسم] : حماية اسم المجموعة من التغيير\n` +
+        `• ادمن [رد/منشن/ID] : إضافة أدمن\n` +
+        `• سحب [رد/منشن/ID] : سحب صلاحية الأدمن\n` +
+        `• الادمن : عرض قائمة الأدمن المضافة\n` +
+        `• حماية الاسم [الاسم] : حماية اسم المجموعة\n` +
         `• إلغاء حماية الاسم : إيقاف حماية اسم المجموعة\n` +
-        `• كنية [اللقب] : تغيير كنيتك أو كنية من ترد على رسالته\n` +
-        `• تأخير [ثواني] : تحديد مدة التأخير بالثواني (الحالي: ${settings.delaySeconds}ث)\n` +
-        `• سلام : إرسال رسالة سلام بعد مدة التأخير المحددة\n` +
-        `• حالة : عرض حالة البوت والإعدادات الحالية\n` +
+        `• كنية [اللقب] : تغيير كنية الشخص بالرد أو كنيتك\n` +
+        `• تأخير [ثواني] : تحديد مدة التأخير (الحالي: ${settings.delaySeconds}ث)\n` +
+        `• سلام : إرسال رسالة سلام بعد التأخير\n` +
+        `• حالة : عرض حالة البوت\n` +
         `• إيقاف / تشغيل : إيقاف أو تشغيل البوت\n\n` +
-        `⚙️ حالة الحماية: ${protectedStatus}\n` +
-        `⏱️ مدة التأخير الحالية: ${settings.delaySeconds} ثانية`;
+        `⚙️ الحماية: ${protectedStatus} | 👥 عدد الأدمن: ${tempAdmins.size}`;
 
       api.sendMessage(helpMsg, threadID, event.messageID);
+      return;
+    }
+
+    // أمر إعطاء أدمن (للمالك فقط، ولا يمنح صلاحية أوامر للبوت)
+    if (cmd === "ادمن" || cmd === "أدمن") {
+      const targetID = extractTargetUserID(event, restText);
+      if (!targetID || targetID === effectiveOwnerID) {
+        api.sendMessage(
+          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لإعطائه أدمن، مثال:\nادمن 1000123456789",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      tempAdmins.add(targetID);
+      api.sendMessage(
+        `✅ تم إعطاء أدمن للحساب (${targetID}).\nملاحظة: البوت لا يرد ولا ينفذ أوامر لغيرك أنت المالك.`,
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // أمر سحب صلاحية الأدمن (للمالك فقط)
+    if (cmd === "سحب") {
+      const targetID = extractTargetUserID(event, restText);
+      if (!targetID) {
+        api.sendMessage(
+          "⚠️ رد على رسالة الشخص أو اكتب الآيدي لسحب الأدمن، مثال:\nسحب 1000123456789",
+          threadID,
+          event.messageID
+        );
+        return;
+      }
+
+      const existed = tempAdmins.delete(targetID);
+      api.sendMessage(
+        existed
+          ? `🗑️ تم سحب الأدمن من الحساب (${targetID}).`
+          : `ℹ️ الحساب (${targetID}) لم يكن مضافاً في قائمة الأدمن.`,
+        threadID,
+        event.messageID
+      );
+      return;
+    }
+
+    // عرض قائمة الأدمن المضافة حالياً
+    if (cmd === "الادمن" || cmd === "الأدمن") {
+      const listText =
+        tempAdmins.size > 0
+          ? Array.from(tempAdmins).map((id, i) => `${i + 1}. ${id}`).join("\n")
+          : "لا يوجد أي شخص مضاف حالياً.";
+      api.sendMessage(`👥 قائمة الأدمن:\n${listText}`, threadID, event.messageID);
       return;
     }
 
@@ -242,7 +344,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
-    // أمر تغيير الكنية (اللقب)
+    // أمر تغيير الكنية
     if (cmd === "كنية") {
       if (!restText) {
         api.sendMessage(
@@ -314,7 +416,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
-    // أمر السلام مع مدة التأخير المحددة
+    // أمر السلام
     if (cmd === "سلام") {
       if (settings.delaySeconds > 0) {
         await sleep(settings.delaySeconds * 1000);
@@ -330,25 +432,23 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     // أمر الحالة
     if (cmd === "حالة" || cmd === "status") {
       api.sendMessage(
-        `${BOT_NAME} Status:\n• State: ${botEnabled ? "Online" : "Paused"}\n• Delay: ${settings.delaySeconds}s\n• Protected Name: ${settings.protectedName || "None"}`,
+        `${BOT_NAME} Status:\n• State: ${botEnabled ? "Online" : "Paused"}\n• Delay: ${settings.delaySeconds}s\n• Protected Name: ${settings.protectedName || "None"}\n• Admins: ${tempAdmins.size}`,
         threadID,
         event.messageID
       );
       return;
     }
 
-    // أوامر المالك للإيقاف والتشغيل
-    if (OWNER_ID && senderID === OWNER_ID) {
-      if (cmd === "إيقاف" || cmd === "ايقاف" || cmd === "off") {
-        botEnabled = false;
-        api.sendMessage(`${BOT_NAME}: تم إيقاف البوت مؤقتاً.`, threadID, event.messageID);
-        return;
-      }
-      if (cmd === "تشغيل" || cmd === "on") {
-        botEnabled = true;
-        api.sendMessage(`${BOT_NAME}: تم تشغيل البوت.`, threadID, event.messageID);
-        return;
-      }
+    // إيقاف وتشغيل البوت
+    if (cmd === "إيقاف" || cmd === "ايقاف" || cmd === "off") {
+      botEnabled = false;
+      api.sendMessage(`${BOT_NAME}: تم إيقاف البوت مؤقتاً.`, threadID, event.messageID);
+      return;
+    }
+    if (cmd === "تشغيل" || cmd === "on") {
+      botEnabled = true;
+      api.sendMessage(`${BOT_NAME}: تم تشغيل البوت.`, threadID, event.messageID);
+      return;
     }
 
     // توافق مع ping القديم
