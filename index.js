@@ -193,12 +193,12 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
+    // حماية اسم المجموعة بصمت دون إرسال رسالة في الدردشة
     if (ev.type === "event" && ev.logMessageType === "log:thread-name" && g.title) {
       const name = ev.logMessageData?.name || "";
       if (String(ev.author || "") !== botID && name !== g.title) {
         try {
           await applyGroupTitle(api, tid, g.title);
-          api.sendMessage(`🛡️ تم إرجاع اسم المجموعة إلى: ${g.title}`, tid);
         } catch (e) {
           console.error("Title restore failed:", e.message);
         }
@@ -206,6 +206,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
+    // حماية الكنيات بصمت دون إرسال رسالة في الدردشة
     if (
       ev.type === "event" &&
       (ev.logMessageType === "log:user-nickname" || ev.logMessageType === "log:thread-nickname")
@@ -216,7 +217,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       if (want && String(ev.author || "") !== botID && nick !== want) {
         try {
           await applyNickname(api, tid, uid, want);
-          api.sendMessage(`🏷️ تم إرجاع الكنية المحمية إلى: ${want}`, tid);
         } catch (e) {
           console.error("Nickname restore failed:", e.message);
         }
