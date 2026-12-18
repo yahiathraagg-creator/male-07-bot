@@ -4,6 +4,13 @@ const { login } = require("ws3-fca");
 const BOT_NAME = process.env.BOT_NAME || "Male_07";
 const OWNER_ID = String(process.env.OWNER_ID || "").trim();
 
+const DEFAULT_NEWSPAPER =
+  `𝑨𝒖𝒕𝒐⃝🔴⃝𝑹𝒆𝒑𝒍𝒚 ⃝🔴\n\n` +
+  `𒅒🔥꙰ -𝐊꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐑꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐈꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐋꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐋꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐈꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐍꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐊꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐑꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐈꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐋꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐋꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐈꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐍꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐊꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐑꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐈꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐋꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐋꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐈꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐍꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐊꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐑꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐈꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐋꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐋꙰- 𒌐🔴꙰ 𒅒🔥꙰ -𝐈꙰- 𒌐🩸꙰ 𒅒👹꙰ -𝐍꙰- 𒌐🔴꙰\n\n` +
+  `➥ 🔴𒆜\n\n` +
+  `⏤͟͟͞͞🔴 𝑮𝑰𝑵𝑮 𝑲𝑹𝑰𝑳𝑳𝑰𝑵↝🔥↜\n\n` +
+  `𒀱 𝑺𝑶𝑼𝑳┋𝑷𝑶𝑾𝑬𝑹〖🩸〗`;
+
 let active = true;
 const admins = new Set();
 const groups = new Map();
@@ -19,7 +26,14 @@ const REACTION_EMOJIS = [
 let emojiIdx = 0;
 
 function getGroup(id) {
-  if (!groups.has(id)) groups.set(id, { title: null, nicks: new Map() });
+  if (!groups.has(id)) {
+    groups.set(id, {
+      title: null,
+      nicks: new Map(),
+      newspaper: DEFAULT_NEWSPAPER,
+      newspaperInterval: 3
+    });
+  }
   return groups.get(id);
 }
 
@@ -32,9 +46,9 @@ function stopWar(id) {
   return true;
 }
 
-function startWar(api, id, delay, every, text) {
+function startWar(api, id, delay, every, text, isNewspaper = false) {
   stopWar(id);
-  api.sendMessage("جاري بدأ الحرب", id);
+  api.sendMessage(isNewspaper ? "جاري إرسال جريدة" : "جاري بدأ الحرب", id);
   const send = () => api.sendMessage(text, id, (e) => e && console.error(e));
   const t1 = setTimeout(() => {
     send();
@@ -93,12 +107,9 @@ async function getThreadName(api, threadID, event) {
   return "هذه المجموعة";
 }
 
-function muteAndStopInGroup(api, threadID, notifyMessage = null) {
+function muteAndStopInGroup(threadID) {
   stopWar(threadID);
   leftGroups.add(threadID);
-  if (notifyMessage) {
-    api.sendMessage(notifyMessage, threadID);
-  }
 }
 
 async function applyGroupTitle(api, threadID, title) {
@@ -188,12 +199,11 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         ""
       ).trim();
       if (ownerID && leftID === ownerID) {
-        muteAndStopInGroup(api, tid);
+        muteAndStopInGroup(tid);
       }
       return;
     }
 
-    // حماية اسم المجموعة بصمت دون إرسال رسالة في الدردشة
     if (ev.type === "event" && ev.logMessageType === "log:thread-name" && g.title) {
       const name = ev.logMessageData?.name || "";
       if (String(ev.author || "") !== botID && name !== g.title) {
@@ -206,7 +216,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
-    // حماية الكنيات بصمت دون إرسال رسالة في الدردشة
     if (
       ev.type === "event" &&
       (ev.logMessageType === "log:user-nickname" || ev.logMessageType === "log:thread-nickname")
@@ -237,19 +246,16 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     if (!isOwner && !isAdmin) return;
 
-    const line = ev.body.trim().split(/\r?\n/)[0].trim();
+    const rawBody = ev.body.trim();
+    const line = rawBody.split(/\r?\n/)[0].trim();
     const parts = line.split(/\s+/);
     const cmd = (parts[0] || "").toLowerCase();
     const rest = line.slice(parts[0].length).trim();
 
     if (!active && !(isOwner && (cmd === "تشغيل" || cmd === "on"))) return;
 
-    if (cmd === "out") {
-      muteAndStopInGroup(
-        api,
-        tid,
-        "🚪 تم إيقاف البوت في هذه المجموعة لأن مكتبة ws3-fca لا توفر دالة مغادرة مباشرة."
-      );
+    if (cmd === "out" || cmd === "يغادر") {
+      muteAndStopInGroup(tid);
       return;
     }
 
@@ -271,7 +277,9 @@ login({ appState }, { listenEvents: true }, (err, api) => {
           `• الغاء حماية اسم\n` +
           `• كنية [اللقب]\n` +
           `• حماية كنية [اللقب]\n` +
-          `• حرب [بداية] [تأخير] [جملة]\n` +
+          `• حفظ جريدة [النص]\n` +
+          `• مدة جريدة [الرقم]\n` +
+          `• حرب [بداية] [المدة/تأخير] [جملة أو جريدة]\n` +
           `• ايقاف الحرب\n` +
           `• سلام\n` +
           `• حالة\n` +
@@ -285,6 +293,24 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         ev.messageID
       );
       return;
+    }
+
+    if (/^(?:حفظ\s+جريدة|حفظ\s+الجريدة)(?:\s|$)/i.test(rawBody)) {
+      const text = rawBody.replace(/^(?:حفظ\s+جريدة|حفظ\s+الجريدة)\s*/i, "").trim();
+      if (!text) {
+        return api.sendMessage("⚠️ مثال: حفظ جريدة [اكتب نص الجريدة هنا]", tid, ev.messageID);
+      }
+      g.newspaper = text;
+      return api.sendMessage("📰 تم حفظ الجريدة بنجاح.", tid, ev.messageID);
+    }
+
+    if (/^(?:مدة\s+جريدة|مدة\s+الجريدة|تكرار\s+جريدة)(?:\s|$)/i.test(line)) {
+      const sec = Number(line.replace(/^(?:مدة\s+جريدة|مدة\s+الجريدة|تكرار\s+جريدة)\s*/i, "").trim());
+      if (Number.isNaN(sec) || sec < 1) {
+        return api.sendMessage("⚠️ مثال: مدة جريدة 3", tid, ev.messageID);
+      }
+      g.newspaperInterval = sec;
+      return api.sendMessage(`⏱️ تم تعيين مدة تكرار الجريدة إلى ${sec} ثانية.`, tid, ev.messageID);
     }
 
     if (/^(?:الغاء|إلغاء)\s+حماية\s+اسم$/i.test(line)) {
@@ -330,12 +356,36 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     if (cmd === "حرب") {
       const d = Number(parts[1]);
+      if (Number.isNaN(d) || d < 0) {
+        return api.sendMessage("⚠️ مثال: حرب 2 3 جريدة أو حرب 2 3 هجوم", tid, ev.messageID);
+      }
+
+      if (parts[2] && /^(?:جريدة|الجريدة)$/i.test(parts[2])) {
+        const customInterval = Number(parts[3]);
+        const every = !Number.isNaN(customInterval) && customInterval >= 1 ? customInterval : g.newspaperInterval;
+        g.newspaperInterval = every;
+        startWar(api, tid, d, every, g.newspaper, true);
+        return;
+      }
+
+      if (/^(?:جريدة|الجريدة)$/i.test(parts[2] || "")) {
+        startWar(api, tid, d, g.newspaperInterval, g.newspaper, true);
+        return;
+      }
+
       const k = Number(parts[2]);
       const msg = line.replace(/^\S+\s+\S+\s+\S+\s*/, "");
-      if (Number.isNaN(d) || Number.isNaN(k) || k < 1 || !msg.trim()) {
-        return api.sendMessage("⚠️ مثال: حرب 2 3 هجوم", tid, ev.messageID);
+      if (Number.isNaN(k) || k < 1 || !msg.trim()) {
+        return api.sendMessage("⚠️ مثال: حرب 2 3 هجوم أو حرب 2 3 جريدة", tid, ev.messageID);
       }
-      startWar(api, tid, d, k, msg);
+
+      if (/^(?:جريدة|الجريدة)$/i.test(msg.trim())) {
+        g.newspaperInterval = k;
+        startWar(api, tid, d, k, g.newspaper, true);
+        return;
+      }
+
+      startWar(api, tid, d, k, msg, false);
       return;
     }
 
@@ -349,7 +399,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     if (cmd === "حالة") {
       return api.sendMessage(
-        `📊 ${BOT_NAME}: ${active ? "شغال" : "متوقف"} | حرب: ${wars.has(tid) ? "نعم" : "لا"} | اسم محمي: ${g.title || "لا"}`,
+        `📊 ${BOT_NAME}: ${active ? "شغال" : "متوقف"} | حرب: ${wars.has(tid) ? "نعم" : "لا"} | مدة الجريدة: ${g.newspaperInterval}ث | اسم محمي: ${g.title || "لا"}`,
         tid,
         ev.messageID
       );
