@@ -163,7 +163,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     if (lErr || !ev?.threadID) return;
     const tid = String(ev.threadID);
 
-    // إعادة تفعيل البوت في المجموعة إذا تمت إضافته من جديد
     if (ev.type === "event" && ev.logMessageType === "log:subscribe") {
       const added = ev.logMessageData?.addedParticipants || [];
       const botAdded = added.some((u) => String(u.userFbId || u.id || u.actorFbId || "") === botID);
@@ -181,7 +180,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     const g = getGroup(tid);
 
-    // عند مغادرة المالك المجموعة، يتوقف البوت عن التفاعل والعمل فيها
     if (ev.type === "event" && ev.logMessageType === "log:unsubscribe") {
       const leftID = String(
         ev.logMessageData?.leftParticipantFbId ||
@@ -195,7 +193,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
-    // حماية اسم المجموعة
     if (ev.type === "event" && ev.logMessageType === "log:thread-name" && g.title) {
       const name = ev.logMessageData?.name || "";
       if (String(ev.author || "") !== botID && name !== g.title) {
@@ -209,7 +206,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
-    // حماية الكنيات
     if (
       ev.type === "event" &&
       (ev.logMessageType === "log:user-nickname" || ev.logMessageType === "log:thread-nickname")
@@ -272,6 +268,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         `📜 ${BOT_NAME}:\n` +
           `• اوامر\n` +
           `• حماية اسم [الاسم]\n` +
+          `• الغاء حماية اسم\n` +
           `• كنية [اللقب]\n` +
           `• حماية كنية [اللقب]\n` +
           `• حرب [بداية] [تأخير] [جملة]\n` +
@@ -288,6 +285,11 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         ev.messageID
       );
       return;
+    }
+
+    if (/^(?:الغاء|إلغاء)\s+حماية\s+اسم$/i.test(line)) {
+      g.title = null;
+      return api.sendMessage("🔓 تم إلغاء حماية اسم المجموعة.", tid, ev.messageID);
     }
 
     if (line.startsWith("حماية اسم")) {
