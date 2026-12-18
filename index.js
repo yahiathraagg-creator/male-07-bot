@@ -3,7 +3,6 @@ const { login } = require("ws3-fca");
 
 const BOT_NAME = process.env.BOT_NAME || "Male_07";
 const OWNER_ID = String(process.env.OWNER_ID || "").trim();
-const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || "").trim();
 
 let active = true;
 const admins = new Set();
@@ -68,23 +67,76 @@ function callFn(fn, list) {
   });
 }
 
-function pickMethod(api, names) {
+function pickMethod(api, names, keyword = null) {
   for (const name of names) {
     if (typeof api[name] === "function") {
       return { name, fn: api[name].bind(api) };
     }
   }
+  if (keyword) {
+    const keys = Object.keys(api).filter(
+      (k) => typeof api[k] === "function" && k.toLowerCase().includes(keyword.toLowerCase())
+    );
+    if (keys.length > 0) {
+      return { name: keys[0], fn: api[keys[0]].bind(api) };
+    }
+  }
   return null;
 }
 
+async function getThreadName(api, threadID, event) {
+  const fromEvent =
+    event?.logMessageData?.name ||
+    event?.threadName ||
+    event?.name ||
+    "";
+  if (String(fromEvent).trim()) return String(fromEvent).trim();
+
+  const infoMethod = pickMethod(api, ["getThreadInfo"]);
+  if (infoMethod) {
+    try {
+      const info = await callFn(infoMethod.fn, [[threadID]]);
+      if (info?.threadName && String(info.threadName).trim()) {
+        return String(info.threadName).trim();
+      }
+      if (info?.name && String(info.name).trim()) {
+        return String(info.name).trim();
+      }
+    } catch (_) {}
+  }
+
+  return "هذه المجموعة";
+}
+
+async function leaveThreadSafely(api, threadID, botID) {
+  stopWar(threadID);
+  const leaveMethod = pickMethod(
+    api,
+    ["removeUserFromGroup", "leaveThread", "removeParticipantFromGroup", "kickUser"],
+    "remove"
+  );
+  if (!leaveMethod) return false;
+
+  try {
+    await callFn(leaveMethod.fn, [
+      [botID, threadID],
+      [threadID, botID],
+      [threadID]
+    ]);
+    return true;
+  } catch (e) {
+    console.error("Leave thread error:", e.message || e);
+    return false;
+  }
+}
+
 async function applyGroupTitle(api, threadID, title) {
-  const m = pickMethod(api, [
-    "setTitle",
-    "changeThreadTitle",
-    "setThreadTitle",
-    "updateThreadTitle"
-  ]);
-  if (!m) throw new Error("لا توجد دالة لتغيير اسم المجموعة في ws3-fca");
+  const m = pickMethod(
+    api,
+    ["setTitle", "changeThreadTitle", "setThreadTitle", "updateThreadTitle", "editTitle"],
+    "title"
+  );
+  if (!m) throw new Error("المكتبة لا تحتوي على دالة لتغيير اسم المجموعة");
   await callFn(m.fn, [
     [title, threadID],
     [threadID, title]
@@ -93,14 +145,12 @@ async function applyGroupTitle(api, threadID, title) {
 }
 
 async function applyNickname(api, threadID, userID, nick) {
-  const m = pickMethod(api, [
-    "changeNickname",
-    "setNickname",
-    "changeNickName",
-    "setNickName",
-    "updateNickname"
-  ]);
-  if (!m) throw new Error("لا توجد دالة لتغيير الكنية في ws3-fca");
+  const m = pickMethod(
+    api,
+    ["changeNickname", "setNickname", "changeNickName", "setNickName", "updateNickname"],
+    "nick"
+  );
+  if (!m) throw new Error("المكتبة لا تحتوي على دالة لتغيير الكنية");
   await callFn(m.fn, [
     [nick, threadID, userID],
     [threadID, userID, nick],
@@ -118,43 +168,13 @@ function getTargetID(ev, txt) {
 
 async function reactMsg(api, msgID, threadID, emoji) {
   if (!msgID) return;
-  const m = pickMethod(api, ["setMessageReaction", "react"]);
+  const m = pickMethod(api, ["setMessageReaction", "react"], "react");
   if (!m) return;
   await callFn(m.fn, [
     [emoji, msgID, threadID, true],
     [emoji, msgID, () => {}],
     [emoji, msgID, threadID]
   ]).catch(() => {});
-}
-
-async function askMali(promptText) {
-  const clean = promptText.trim();
-  if (!clean) return "أهلاً! قل لي سؤالك عن أي شخصية أو لعبة أو أي موضوع وأنا أجاوبك.";
-
-  if (GEMINI_API_KEY && typeof fetch === "function") {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: "أنت مالي، بوت دردشة ودود يتحدث كإنسان بالعربية بأسلوب خفيف ومختصر ومباشر، وتجيب على أسئلة الشخصيات والألعاب وكل المواضيع بوضوح." }]
-          },
-          contents: [{ parts: [{ text: clean }] }]
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text && text.trim()) return text.trim();
-      }
-    } catch (e) {
-      console.error("AI error:", e.message || e);
-    }
-  }
-
-  return `بخصوص "${clean}": أضف مفتاح GEMINI_API_KEY في متغيرات Railway حتى أجاوبك على كل أسئلة الشخصيات والألعاب بذكاء ومباشرة!`;
 }
 
 if (!process.env.FB_COOKIES) {
@@ -180,6 +200,32 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     const tid = String(ev.threadID);
     const g = getGroup(tid);
 
+    // عند إضافة البوت إلى مجموعة جديدة
+    if (ev.type === "event" && ev.logMessageType === "log:subscribe") {
+      const added = ev.logMessageData?.addedParticipants || [];
+      const botAdded = added.some((u) => String(u.userFbId || u.id || u.actorFbId || "") === botID);
+      if (botAdded && active) {
+        const groupName = await getThreadName(api, tid, ev);
+        api.sendMessage(`شكرا لكم على اضافتي المجموعة ${groupName}`, tid);
+      }
+      return;
+    }
+
+    // مغادرة البوت تلقائياً عندما يغادر المالك المجموعة
+    if (ev.type === "event" && ev.logMessageType === "log:unsubscribe") {
+      const leftID = String(
+        ev.logMessageData?.leftParticipantFbId ||
+        ev.logMessageData?.participant_id ||
+        ev.author ||
+        ""
+      ).trim();
+      if (ownerID && leftID === ownerID) {
+        await leaveThreadSafely(api, tid, botID);
+      }
+      return;
+    }
+
+    // حماية اسم المجموعة
     if (ev.type === "event" && ev.logMessageType === "log:thread-name" && g.title) {
       const name = ev.logMessageData?.name || "";
       if (String(ev.author || "") !== botID && name !== g.title) {
@@ -193,6 +239,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       return;
     }
 
+    // حماية الكنيات
     if (
       ev.type === "event" &&
       (ev.logMessageType === "log:user-nickname" || ev.logMessageType === "log:thread-nickname")
@@ -216,7 +263,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     const isOwner = sid === ownerID;
     const isAdmin = admins.has(sid);
 
-    // تفاعل تلقائي بإيموجيات كثيرة ومتنوعة مع رسائل المالك والأدمن
     if ((isOwner || isAdmin) && ev.messageID) {
       const chosen = REACTION_EMOJIS[emojiIdx % REACTION_EMOJIS.length];
       emojiIdx += 1;
@@ -225,27 +271,32 @@ login({ appState }, { listenEvents: true }, (err, api) => {
 
     if (!isOwner && !isAdmin) return;
 
-    const rawBody = ev.body.trim();
-    const line = rawBody.split(/\r?\n/)[0].trim();
+    const line = ev.body.trim().split(/\r?\n/)[0].trim();
     const parts = line.split(/\s+/);
     const cmd = (parts[0] || "").toLowerCase();
     const rest = line.slice(parts[0].length).trim();
 
     if (!active && !(isOwner && (cmd === "تشغيل" || cmd === "on"))) return;
 
-    // أمر المحادثة الذكية: يا مالي [جملة أو سؤال]
-    const maliMatch = rawBody.match(/^يا\s*مالي(?:\s+([\s\S]*))?$/i);
-    if (maliMatch) {
-      const question = (maliMatch[1] || "").trim();
-      const reply = await askMali(question);
-      return api.sendMessage(reply, tid, ev.messageID);
+    if (cmd === "out") {
+      await leaveThreadSafely(api, tid, botID);
+      return;
+    }
+
+    if (cmd === "فحص") {
+      const methods = Object.keys(api).filter((k) => typeof api[k] === "function");
+      const filtered = methods.filter((k) => /title|nick|name|react|thread|remove|leave/i.test(k));
+      return api.sendMessage(
+        `🔎 الدوال المتاحة في المكتبة:\n${filtered.length ? filtered.join(", ") : methods.slice(0, 25).join(", ")}`,
+        tid,
+        ev.messageID
+      );
     }
 
     if (cmd === "اوامر" || cmd === "أوامر") {
       api.sendMessage(
         `📜 ${BOT_NAME}:\n` +
           `• اوامر\n` +
-          `• يا مالي [السؤال أو الجملة]\n` +
           `• حماية اسم [الاسم]\n` +
           `• كنية [اللقب]\n` +
           `• حماية كنية [اللقب]\n` +
@@ -253,6 +304,8 @@ login({ appState }, { listenEvents: true }, (err, api) => {
           `• ايقاف الحرب\n` +
           `• سلام\n` +
           `• حالة\n` +
+          `• فحص\n` +
+          `• out\n` +
           `• ادمن [رد/منشن/ID]\n` +
           `• سحب [رد/منشن/ID]\n` +
           `• الادمن\n` +
