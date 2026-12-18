@@ -3,13 +3,14 @@ const { login } = require("ws3-fca");
 
 const BOT_NAME = process.env.BOT_NAME || "Male_07";
 const OWNER_ID = String(process.env.OWNER_ID || "").trim();
+const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || "").trim();
 
 let active = true;
 const admins = new Set();
 const groups = new Map();
 const wars = new Map();
 
-const OWNER_EMOJIS = [
+const REACTION_EMOJIS = [
   "❤️", "🔥", "😂", "🤣", "👍", "😮", "👏", "💯",
   "✨", "🤩", "😎", "🙌", "🥳", "⚡", "💥", "🌟",
   "💫", "🫡", "🤝", "👌", "🫶", "🎉", "🎶", "🧠",
@@ -126,6 +127,36 @@ async function reactMsg(api, msgID, threadID, emoji) {
   ]).catch(() => {});
 }
 
+async function askMali(promptText) {
+  const clean = promptText.trim();
+  if (!clean) return "أهلاً! قل لي سؤالك عن أي شخصية أو لعبة أو أي موضوع وأنا أجاوبك.";
+
+  if (GEMINI_API_KEY && typeof fetch === "function") {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: "أنت مالي، بوت دردشة ودود يتحدث كإنسان بالعربية بأسلوب خفيف ومختصر ومباشر، وتجيب على أسئلة الشخصيات والألعاب وكل المواضيع بوضوح." }]
+          },
+          contents: [{ parts: [{ text: clean }] }]
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (text && text.trim()) return text.trim();
+      }
+    } catch (e) {
+      console.error("AI error:", e.message || e);
+    }
+  }
+
+  return `بخصوص "${clean}": أضف مفتاح GEMINI_API_KEY في متغيرات Railway حتى أجاوبك على كل أسئلة الشخصيات والألعاب بذكاء ومباشرة!`;
+}
+
 if (!process.env.FB_COOKIES) {
   console.error("Missing FB_COOKIES");
   process.exit(1);
@@ -166,9 +197,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       ev.type === "event" &&
       (ev.logMessageType === "log:user-nickname" || ev.logMessageType === "log:thread-nickname")
     ) {
-      const uid = String(
-        ev.logMessageData?.participant_id || ev.logMessageData?.user_id || ""
-      ).trim();
+      const uid = String(ev.logMessageData?.participant_id || ev.logMessageData?.user_id || "").trim();
       const nick = String(ev.logMessageData?.nickname || "");
       const want = g.nicks.get(uid);
       if (want && String(ev.author || "") !== botID && nick !== want) {
@@ -187,25 +216,36 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     const isOwner = sid === ownerID;
     const isAdmin = admins.has(sid);
 
-    if (isOwner && ev.messageID) {
-      const chosen = OWNER_EMOJIS[emojiIdx % OWNER_EMOJIS.length];
+    // تفاعل تلقائي بإيموجيات كثيرة ومتنوعة مع رسائل المالك والأدمن
+    if ((isOwner || isAdmin) && ev.messageID) {
+      const chosen = REACTION_EMOJIS[emojiIdx % REACTION_EMOJIS.length];
       emojiIdx += 1;
       await reactMsg(api, ev.messageID, tid, chosen);
     }
 
     if (!isOwner && !isAdmin) return;
 
-    const line = ev.body.trim().split(/\r?\n/)[0].trim();
+    const rawBody = ev.body.trim();
+    const line = rawBody.split(/\r?\n/)[0].trim();
     const parts = line.split(/\s+/);
     const cmd = (parts[0] || "").toLowerCase();
     const rest = line.slice(parts[0].length).trim();
 
     if (!active && !(isOwner && (cmd === "تشغيل" || cmd === "on"))) return;
 
+    // أمر المحادثة الذكية: يا مالي [جملة أو سؤال]
+    const maliMatch = rawBody.match(/^يا\s*مالي(?:\s+([\s\S]*))?$/i);
+    if (maliMatch) {
+      const question = (maliMatch[1] || "").trim();
+      const reply = await askMali(question);
+      return api.sendMessage(reply, tid, ev.messageID);
+    }
+
     if (cmd === "اوامر" || cmd === "أوامر") {
       api.sendMessage(
         `📜 ${BOT_NAME}:\n` +
           `• اوامر\n` +
+          `• يا مالي [السؤال أو الجملة]\n` +
           `• حماية اسم [الاسم]\n` +
           `• كنية [اللقب]\n` +
           `• حماية كنية [اللقب]\n` +
@@ -228,11 +268,9 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       if (!title) return api.sendMessage("⚠️ مثال: حماية اسم الأبطال", tid, ev.messageID);
       g.title = title;
       try {
-        const used = await applyGroupTitle(api, tid, title);
-        console.log("Group title updated via:", used);
+        await applyGroupTitle(api, tid, title);
         return api.sendMessage(`🛡️ تمت حماية وتغيير اسم المجموعة إلى: ${title}`, tid, ev.messageID);
       } catch (e) {
-        console.error("Title update error:", e.message);
         return api.sendMessage(`⚠️ تم حفظ الحماية (${title})، لكن فشل التغيير: ${e.message}`, tid, ev.messageID);
       }
     }
@@ -241,11 +279,9 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       if (!rest) return api.sendMessage("⚠️ مثال: كنية الصقر", tid, ev.messageID);
       const uid = getTargetID(ev, rest) || sid;
       try {
-        const used = await applyNickname(api, tid, uid, rest);
-        console.log("Nickname updated via:", used);
+        await applyNickname(api, tid, uid, rest);
         return api.sendMessage(`🏷️ تم تغيير الكنية إلى: ${rest}`, tid, ev.messageID);
       } catch (e) {
-        console.error("Nickname update error:", e.message);
         return api.sendMessage(`⚠️ فشل تغيير الكنية: ${e.message}`, tid, ev.messageID);
       }
     }
@@ -256,11 +292,9 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       const uid = getTargetID(ev, rest) || sid;
       g.nicks.set(uid, nick);
       try {
-        const used = await applyNickname(api, tid, uid, nick);
-        console.log("Protected nickname applied via:", used);
+        await applyNickname(api, tid, uid, nick);
         return api.sendMessage(`🔒 تمت حماية وتغيير الكنية إلى: ${nick}`, tid, ev.messageID);
       } catch (e) {
-        console.error("Protected nickname error:", e.message);
         return api.sendMessage(`⚠️ تم حفظ حماية الكنية (${nick})، لكن فشل التغيير: ${e.message}`, tid, ev.messageID);
       }
     }
