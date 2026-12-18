@@ -8,6 +8,7 @@ let active = true;
 const admins = new Set();
 const groups = new Map();
 const wars = new Map();
+const leftGroups = new Set();
 
 const REACTION_EMOJIS = [
   "❤️", "🔥", "😂", "🤣", "👍", "😮", "👏", "💯",
@@ -67,76 +68,42 @@ function callFn(fn, list) {
   });
 }
 
-function pickMethod(api, names, keyword = null) {
+function pickMethod(api, names) {
   for (const name of names) {
     if (typeof api[name] === "function") {
       return { name, fn: api[name].bind(api) };
-    }
-  }
-  if (keyword) {
-    const keys = Object.keys(api).filter(
-      (k) => typeof api[k] === "function" && k.toLowerCase().includes(keyword.toLowerCase())
-    );
-    if (keys.length > 0) {
-      return { name: keys[0], fn: api[keys[0]].bind(api) };
     }
   }
   return null;
 }
 
 async function getThreadName(api, threadID, event) {
-  const fromEvent =
-    event?.logMessageData?.name ||
-    event?.threadName ||
-    event?.name ||
-    "";
+  const fromEvent = event?.logMessageData?.name || event?.threadName || event?.name || "";
   if (String(fromEvent).trim()) return String(fromEvent).trim();
 
   const infoMethod = pickMethod(api, ["getThreadInfo"]);
   if (infoMethod) {
     try {
       const info = await callFn(infoMethod.fn, [[threadID]]);
-      if (info?.threadName && String(info.threadName).trim()) {
-        return String(info.threadName).trim();
-      }
-      if (info?.name && String(info.name).trim()) {
-        return String(info.name).trim();
-      }
+      if (info?.threadName && String(info.threadName).trim()) return String(info.threadName).trim();
+      if (info?.name && String(info.name).trim()) return String(info.name).trim();
     } catch (_) {}
   }
 
   return "هذه المجموعة";
 }
 
-async function leaveThreadSafely(api, threadID, botID) {
+function muteAndStopInGroup(api, threadID, notifyMessage = null) {
   stopWar(threadID);
-  const leaveMethod = pickMethod(
-    api,
-    ["removeUserFromGroup", "leaveThread", "removeParticipantFromGroup", "kickUser"],
-    "remove"
-  );
-  if (!leaveMethod) return false;
-
-  try {
-    await callFn(leaveMethod.fn, [
-      [botID, threadID],
-      [threadID, botID],
-      [threadID]
-    ]);
-    return true;
-  } catch (e) {
-    console.error("Leave thread error:", e.message || e);
-    return false;
+  leftGroups.add(threadID);
+  if (notifyMessage) {
+    api.sendMessage(notifyMessage, threadID);
   }
 }
 
 async function applyGroupTitle(api, threadID, title) {
-  const m = pickMethod(
-    api,
-    ["setTitle", "changeThreadTitle", "setThreadTitle", "updateThreadTitle", "editTitle"],
-    "title"
-  );
-  if (!m) throw new Error("المكتبة لا تحتوي على دالة لتغيير اسم المجموعة");
+  const m = pickMethod(api, ["gcname", "setTitle", "changeThreadTitle"]);
+  if (!m) throw new Error("دالة تغيير اسم المجموعة غير متوفرة");
   await callFn(m.fn, [
     [title, threadID],
     [threadID, title]
@@ -145,12 +112,8 @@ async function applyGroupTitle(api, threadID, title) {
 }
 
 async function applyNickname(api, threadID, userID, nick) {
-  const m = pickMethod(
-    api,
-    ["changeNickname", "setNickname", "changeNickName", "setNickName", "updateNickname"],
-    "nick"
-  );
-  if (!m) throw new Error("المكتبة لا تحتوي على دالة لتغيير الكنية");
+  const m = pickMethod(api, ["nickname", "changeNickname", "setNickname"]);
+  if (!m) throw new Error("دالة تغيير الكنية غير متوفرة");
   await callFn(m.fn, [
     [nick, threadID, userID],
     [threadID, userID, nick],
@@ -168,12 +131,13 @@ function getTargetID(ev, txt) {
 
 async function reactMsg(api, msgID, threadID, emoji) {
   if (!msgID) return;
-  const m = pickMethod(api, ["setMessageReaction", "react"], "react");
+  const m = pickMethod(api, ["setMessageReaction", "setMessageReactionMqtt", "react"]);
   if (!m) return;
   await callFn(m.fn, [
     [emoji, msgID, threadID, true],
     [emoji, msgID, () => {}],
-    [emoji, msgID, threadID]
+    [emoji, msgID, threadID],
+    [emoji, msgID]
   ]).catch(() => {});
 }
 
@@ -198,20 +162,26 @@ login({ appState }, { listenEvents: true }, (err, api) => {
   api.listenMqtt(async (lErr, ev) => {
     if (lErr || !ev?.threadID) return;
     const tid = String(ev.threadID);
-    const g = getGroup(tid);
 
-    // عند إضافة البوت إلى مجموعة جديدة
+    // إعادة تفعيل البوت في المجموعة إذا تمت إضافته من جديد
     if (ev.type === "event" && ev.logMessageType === "log:subscribe") {
       const added = ev.logMessageData?.addedParticipants || [];
       const botAdded = added.some((u) => String(u.userFbId || u.id || u.actorFbId || "") === botID);
-      if (botAdded && active) {
-        const groupName = await getThreadName(api, tid, ev);
-        api.sendMessage(`شكرا لكم على اضافتي المجموعة ${groupName}`, tid);
+      if (botAdded) {
+        leftGroups.delete(tid);
+        if (active) {
+          const groupName = await getThreadName(api, tid, ev);
+          api.sendMessage(`شكرا لكم على اضافتي المجموعة ${groupName}`, tid);
+        }
       }
       return;
     }
 
-    // مغادرة البوت تلقائياً عندما يغادر المالك المجموعة
+    if (leftGroups.has(tid)) return;
+
+    const g = getGroup(tid);
+
+    // عند مغادرة المالك المجموعة، يتوقف البوت عن التفاعل والعمل فيها
     if (ev.type === "event" && ev.logMessageType === "log:unsubscribe") {
       const leftID = String(
         ev.logMessageData?.leftParticipantFbId ||
@@ -220,7 +190,7 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         ""
       ).trim();
       if (ownerID && leftID === ownerID) {
-        await leaveThreadSafely(api, tid, botID);
+        muteAndStopInGroup(api, tid);
       }
       return;
     }
@@ -279,13 +249,17 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     if (!active && !(isOwner && (cmd === "تشغيل" || cmd === "on"))) return;
 
     if (cmd === "out") {
-      await leaveThreadSafely(api, tid, botID);
+      muteAndStopInGroup(
+        api,
+        tid,
+        "🚪 تم إيقاف البوت في هذه المجموعة لأن مكتبة ws3-fca لا توفر دالة مغادرة مباشرة."
+      );
       return;
     }
 
     if (cmd === "فحص") {
       const methods = Object.keys(api).filter((k) => typeof api[k] === "function");
-      const filtered = methods.filter((k) => /title|nick|name|react|thread|remove|leave/i.test(k));
+      const filtered = methods.filter((k) => /title|nick|name|react|thread|gc/i.test(k));
       return api.sendMessage(
         `🔎 الدوال المتاحة في المكتبة:\n${filtered.length ? filtered.join(", ") : methods.slice(0, 25).join(", ")}`,
         tid,
