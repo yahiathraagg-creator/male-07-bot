@@ -91,20 +91,48 @@ function pickMethod(api, names) {
   return null;
 }
 
+async function getThreadInfoSafe(api, threadID) {
+  const infoMethod = pickMethod(api, ["getThreadInfo"]);
+  if (!infoMethod) return null;
+  try {
+    return await callFn(infoMethod.fn, [[threadID]]);
+  } catch (_) {
+    return null;
+  }
+}
+
 async function getThreadName(api, threadID, event) {
   const fromEvent = event?.logMessageData?.name || event?.threadName || event?.name || "";
   if (String(fromEvent).trim()) return String(fromEvent).trim();
 
-  const infoMethod = pickMethod(api, ["getThreadInfo"]);
-  if (infoMethod) {
-    try {
-      const info = await callFn(infoMethod.fn, [[threadID]]);
-      if (info?.threadName && String(info.threadName).trim()) return String(info.threadName).trim();
-      if (info?.name && String(info.name).trim()) return String(info.name).trim();
-    } catch (_) {}
-  }
+  const info = await getThreadInfoSafe(api, threadID);
+  if (info?.threadName && String(info.threadName).trim()) return String(info.threadName).trim();
+  if (info?.name && String(info.name).trim()) return String(info.name).trim();
 
   return "هذه المجموعة";
+}
+
+async function getThreadParticipantIDs(api, threadID) {
+  const info = await getThreadInfoSafe(api, threadID);
+  if (!info) return [];
+  const rawList =
+    info.participantIDs ||
+    info.userInfo ||
+    info.participants ||
+    info.members ||
+    [];
+  const ids = new Set();
+  for (const item of rawList) {
+    if (!item) continue;
+    if (typeof item === "string" || typeof item === "number") {
+      const id = String(item).trim();
+      if (/^\d{5,}$/.test(id)) ids.add(id);
+    } else if (typeof item === "object") {
+      const id = String(item.userID || item.id || item.fbid || item.userFbId || "").trim();
+      if (/^\d{5,}$/.test(id)) ids.add(id);
+    }
+  }
+  return Array.from(ids);
 }
 
 function muteAndStopInGroup(threadID) {
@@ -277,10 +305,11 @@ login({ appState }, { listenEvents: true }, (err, api) => {
           `• الغاء حماية اسم\n` +
           `• كنية [اللقب]\n` +
           `• حماية كنية [اللقب]\n` +
+          `• حماية كنية الكل [اللقب]\n` +
           `• حفظ جريدة [النص]\n` +
           `• مدة جريدة [الرقم]\n` +
-          `• حرب [بداية] [المدة/تأخير] [جملة أو جريدة]\n` +
-          `• ايقاف الحرب\n` +
+          `• حرب [المدة] [الجملة] أو حرب [بداية] [المدة] [الجملة أو جريدة]\n` +
+          `• الغاء حرب\n` +
           `• سلام\n` +
           `• حالة\n` +
           `• فحص\n` +
@@ -330,6 +359,31 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       }
     }
 
+    if (/^(?:حماية\s+كنية|كنية)\s+(?:الكل|الجميع)(?:\s|$)/i.test(line)) {
+      const isProtect = /^حماية\s+كنية/i.test(line);
+      const nick = line.replace(/^(?:حماية\s+كنية|كنية)\s+(?:الكل|الجميع)\s*/i, "").trim();
+      if (!nick) {
+        return api.sendMessage("⚠️ مثال: حماية كنية الكل الأسد", tid, ev.messageID);
+      }
+      const memberIDs = await getThreadParticipantIDs(api, tid);
+      if (!memberIDs.length) {
+        return api.sendMessage("⚠️ لم أتمكن من جلب قائمة أعضاء المجموعة.", tid, ev.messageID);
+      }
+      let successCount = 0;
+      for (const uid of memberIDs) {
+        if (isProtect) g.nicks.set(uid, nick);
+        try {
+          await applyNickname(api, tid, uid, nick);
+          successCount += 1;
+        } catch (_) {}
+      }
+      return api.sendMessage(
+        `${isProtect ? "🔒 تمت حماية وتغيير" : "🏷️ تم تغيير"} كنية (${successCount}) عضو إلى: ${nick}`,
+        tid,
+        ev.messageID
+      );
+    }
+
     if (cmd === "كنية") {
       if (!rest) return api.sendMessage("⚠️ مثال: كنية الصقر", tid, ev.messageID);
       const uid = getTargetID(ev, rest) || sid;
@@ -355,41 +409,45 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     }
 
     if (cmd === "حرب") {
-      const d = Number(parts[1]);
-      if (Number.isNaN(d) || d < 0) {
-        return api.sendMessage("⚠️ مثال: حرب 2 3 جريدة أو حرب 2 3 هجوم", tid, ev.messageID);
+      const firstNum = Number(parts[1]);
+      if (Number.isNaN(firstNum) || firstNum < 0) {
+        return api.sendMessage("⚠️ مثال: حرب 3 هجوم مستمر أو حرب 2 3 هجوم مستمر", tid, ev.messageID);
       }
 
-      if (parts[2] && /^(?:جريدة|الجريدة)$/i.test(parts[2])) {
-        const customInterval = Number(parts[3]);
-        const every = !Number.isNaN(customInterval) && customInterval >= 1 ? customInterval : g.newspaperInterval;
+      // إذا كان الوسيط الثاني جملة مباشرة (مثال: حرب 3 هجوم مستمر)
+      const secondNum = Number(parts[2]);
+      if (Number.isNaN(secondNum)) {
+        const every = Math.max(1, firstNum);
+        const msg = rawBody.replace(/^\S+\s+\S+\s+/, "").trim();
+        if (!msg) {
+          return api.sendMessage("⚠️ مثال: حرب 3 هجوم مستمر", tid, ev.messageID);
+        }
+        if (/^(?:جريدة|الجريدة)$/i.test(msg)) {
+          g.newspaperInterval = every;
+          startWar(api, tid, 0, every, g.newspaper, true);
+          return;
+        }
+        startWar(api, tid, 0, every, msg, false);
+        return;
+      }
+
+      // إذا كان هناك رقمان: [بداية] [مدة] [جملة أو جريدة]
+      const delay = firstNum;
+      const every = Math.max(1, secondNum);
+      const msg = rawBody.replace(/^\S+\s+\S+\s+\S+\s*/, "").trim();
+      if (!msg) {
+        return api.sendMessage("⚠️ مثال: حرب 2 3 هجوم مستمر", tid, ev.messageID);
+      }
+      if (/^(?:جريدة|الجريدة)$/i.test(msg)) {
         g.newspaperInterval = every;
-        startWar(api, tid, d, every, g.newspaper, true);
+        startWar(api, tid, delay, every, g.newspaper, true);
         return;
       }
-
-      if (/^(?:جريدة|الجريدة)$/i.test(parts[2] || "")) {
-        startWar(api, tid, d, g.newspaperInterval, g.newspaper, true);
-        return;
-      }
-
-      const k = Number(parts[2]);
-      const msg = line.replace(/^\S+\s+\S+\s+\S+\s*/, "");
-      if (Number.isNaN(k) || k < 1 || !msg.trim()) {
-        return api.sendMessage("⚠️ مثال: حرب 2 3 هجوم أو حرب 2 3 جريدة", tid, ev.messageID);
-      }
-
-      if (/^(?:جريدة|الجريدة)$/i.test(msg.trim())) {
-        g.newspaperInterval = k;
-        startWar(api, tid, d, k, g.newspaper, true);
-        return;
-      }
-
-      startWar(api, tid, d, k, msg, false);
+      startWar(api, tid, delay, every, msg, false);
       return;
     }
 
-    if (line === "ايقاف الحرب" || line === "إيقاف الحرب") {
+    if (/^(?:الغاء|إلغاء|ايقاف|إيقاف)\s+الحرب$/i.test(line)) {
       return api.sendMessage(stopWar(tid) ? "🛑 تم إيقاف الحرب" : "ℹ️ لا توجد حرب", tid, ev.messageID);
     }
 
