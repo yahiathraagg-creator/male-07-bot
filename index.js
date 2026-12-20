@@ -180,24 +180,7 @@ async function reactMsg(api, msgID, threadID, emoji) {
   ]).catch(() => {});
 }
 
-if (!process.env.FB_COOKIES) {
-  console.error("Missing FB_COOKIES");
-  process.exit(1);
-}
-
-const appState = JSON.parse(process.env.FB_COOKIES);
-
-login({ appState }, { listenEvents: true }, (err, api) => {
-  if (err) {
-    console.error("Login error:", err);
-    process.exit(1);
-  }
-
-  const botID = String(api.getCurrentUserID());
-  const ownerID = OWNER_ID || botID;
-  api.setOptions({ listenEvents: true, selfListen: false, updatePresence: false });
-  console.log(`${BOT_NAME} online`);
-
+function attachBot(api, botID, ownerID) {
   api.listenMqtt(async (lErr, ev) => {
     if (lErr || !ev?.threadID) return;
     const tid = String(ev.threadID);
@@ -371,7 +354,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       }
       let successCount = 0;
       for (const uid of memberIDs) {
-        // استثناء حسابك وحساب المالك والمنفّذ للأمر حتى لا تتغير كنيتك
         if (uid === sid || (ownerID && uid === ownerID)) continue;
         if (isProtect) g.nicks.set(uid, nick);
         try {
@@ -491,5 +473,42 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         return api.sendMessage("▶️ تم تشغيل البوت", tid, ev.messageID);
       }
     }
+  });
+}
+
+function parseCookiesList() {
+  const rawList = [process.env.FB_COOKIES, process.env.FB_COOKIES_2].filter(Boolean);
+  const parsed = [];
+  for (const raw of rawList) {
+    try {
+      const data = JSON.parse(raw);
+      if (Array.isArray(data) && data.length) {
+        parsed.push(data);
+      }
+    } catch (e) {
+      console.error("Invalid cookie JSON:", e.message);
+    }
+  }
+  return parsed;
+}
+
+const cookieAccounts = parseCookiesList();
+if (!cookieAccounts.length) {
+  console.error("Missing FB_COOKIES");
+  process.exit(1);
+}
+
+cookieAccounts.forEach((appState, idx) => {
+  login({ appState }, { listenEvents: true }, (err, api) => {
+    if (err) {
+      console.error(`Login error (Account ${idx + 1}):`, err);
+      return;
+    }
+
+    const botID = String(api.getCurrentUserID());
+    const ownerID = OWNER_ID || botID;
+    api.setOptions({ listenEvents: true, selfListen: false, updatePresence: false });
+    console.log(`${BOT_NAME} online (Account ${idx + 1})`);
+    attachBot(api, botID, ownerID);
   });
 });
