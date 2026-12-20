@@ -371,6 +371,8 @@ login({ appState }, { listenEvents: true }, (err, api) => {
       }
       let successCount = 0;
       for (const uid of memberIDs) {
+        // استثناء حسابك وحساب المالك والمنفّذ للأمر حتى لا تتغير كنيتك
+        if (uid === sid || (ownerID && uid === ownerID)) continue;
         if (isProtect) g.nicks.set(uid, nick);
         try {
           await applyNickname(api, tid, uid, nick);
@@ -414,7 +416,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         return api.sendMessage("⚠️ مثال: حرب 3 هجوم مستمر أو حرب 2 3 هجوم مستمر", tid, ev.messageID);
       }
 
-      // إذا كان الوسيط الثاني جملة مباشرة (مثال: حرب 3 هجوم مستمر)
       const secondNum = Number(parts[2]);
       if (Number.isNaN(secondNum)) {
         const every = Math.max(1, firstNum);
@@ -431,7 +432,6 @@ login({ appState }, { listenEvents: true }, (err, api) => {
         return;
       }
 
-      // إذا كان هناك رقمان: [بداية] [مدة] [جملة أو جريدة]
       const delay = firstNum;
       const every = Math.max(1, secondNum);
       const msg = rawBody.replace(/^\S+\s+\S+\s+\S+\s*/, "").trim();
