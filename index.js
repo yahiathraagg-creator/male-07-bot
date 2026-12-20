@@ -492,3 +492,18 @@ login({ appState }, { listenEvents: true }, (err, api) => {
     }
   });
 });
+function startWar(api, id, delay, every, text, isNewspaper = false) {
+  stopWar(id);
+  api.sendMessage(isNewspaper ? "جاري إرسال جريدة" : "جاري بدأ الحرب", id);
+  const send = () =>
+    api.sendMessage(text, id, (e) => {
+      if (e) console.error("War send error:", e);
+      else console.log("War sent to:", id);
+    });
+  const t1 = setTimeout(() => {
+    send();
+    const t2 = setInterval(send, every * 1000);
+    wars.set(id, { t1, t2 });
+  }, delay * 1000);
+  wars.set(id, { t1, t2: null });
+}
